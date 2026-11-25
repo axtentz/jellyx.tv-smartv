@@ -1,0 +1,72 @@
+{
+  "suite": "SessionEventManager",
+  "sourceReference": "data/src/test/java/dev/jdtech/jellyfin/session/SessionEventManagerTest.kt",
+  "socketMessageCases": [
+    {
+      "name": "GeneralCommandMessage DISPLAY_MESSAGE parses header, text, and concurrent flag",
+      "message": {
+        "MessageType": "GeneralCommand",
+        "Data": {
+          "Name": "DisplayMessage",
+          "Arguments": {
+            "Header": "Límite de pantallas",
+            "Text": "Solo 1 pantalla simultánea permitida.",
+            "TimeoutMs": "8000"
+          }
+        }
+      },
+      "expectedEvent": {
+        "kind": "DisplayMessage",
+        "header": "Límite de pantallas",
+        "text": "Solo 1 pantalla simultánea permitida.",
+        "timeoutMs": 8000,
+        "isConcurrentStreamBlock": true
+      }
+    },
+    {
+      "name": "PlaystateMessage STOP maps to ForceStopPlayback",
+      "message": {
+        "MessageType": "Playstate",
+        "Data": {
+          "Command": "Stop",
+          "SeekPositionTicks": null,
+          "ControllingUserId": null
+        }
+      },
+      "expectedEvent": {
+        "kind": "ForceStopPlayback"
+      }
+    },
+    {
+      "name": "GeneralCommandMessage DISPLAY_MESSAGE detects strike and exceso keywords as concurrent block",
+      "message": {
+        "MessageType": "GeneralCommand",
+        "Data": {
+          "Name": "DisplayMessage",
+          "Arguments": {
+            "Header": "Advertencia · Strike 1",
+            "Text": "Exceso de reproducciones activas en tu cuenta."
+          }
+        }
+      },
+      "expectedEvent": {
+        "kind": "DisplayMessage",
+        "header": "Advertencia · Strike 1",
+        "text": "Exceso de reproducciones activas en tu cuenta.",
+        "timeoutMs": null,
+        "isConcurrentStreamBlock": true
+      }
+    }
+  ],
+  "sessionRevokedCases": [
+    {
+      "name": "emitSessionRevoked delivers SessionRevoked event",
+      "reason": "Token inválido",
+      "expectedEvent": {
+        "kind": "SessionRevoked",
+        "reason": "Token inválido"
+      }
+    }
+  ]
+}
+

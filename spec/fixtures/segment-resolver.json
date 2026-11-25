@@ -1,0 +1,75 @@
+{
+  "suite": "SegmentResolver",
+  "sourceReference": "data/src/test/java/dev/jdtech/jellyfin/repository/SegmentResolverTest.kt",
+  "officialMediaSegmentsCases": [
+    {
+      "name": "resolveSegments_whenOfficialMediaSegmentApiReturnsData_usesOfficialSegments",
+      "officialDtos": [
+        {
+          "type": "INTRO",
+          "startTicks": 150000000,
+          "endTicks": 1050000000
+        }
+      ],
+      "expected": [
+        {
+          "type": "INTRO",
+          "startMs": 15000,
+          "endMs": 105000
+        }
+      ]
+    }
+  ],
+  "introSkipperJsonCases": [
+    {
+      "name": "resolveSegments_whenOfficialApiEmpty_parsesIntroSkipperPluginJsonCorrectly",
+      "rawJson": {
+        "Introduction": {
+          "IntroStart": 42.5,
+          "IntroEnd": 132.0
+        },
+        "Credits": {
+          "IntroStart": 1320.0,
+          "IntroEnd": 1410.0
+        }
+      },
+      "expected": [
+        {
+          "type": "INTRO",
+          "startMs": 42500,
+          "endMs": 132000
+        },
+        {
+          "type": "OUTRO",
+          "startMs": 1320000,
+          "endMs": 1410000
+        }
+      ]
+    }
+  ],
+  "chapterFallbackCases": [
+    {
+      "name": "resolveSegments_whenBothApisEmpty_extractsIntroAndOutroFromNamedChapters",
+      "durationMs": 1440000,
+      "chapters": [
+        { "startPositionMs": 0, "name": "Cold Open" },
+        { "startPositionMs": 65000, "name": "Opening" },
+        { "startPositionMs": 155000, "name": "Episode" },
+        { "startPositionMs": 1350000, "name": "Ending" }
+      ],
+      "expected": [
+        {
+          "type": "INTRO",
+          "startMs": 65000,
+          "endMs": 155000
+        },
+        {
+          "type": "OUTRO",
+          "startMs": 1350000,
+          "endMs": 1440000
+        }
+      ]
+    }
+  ]
+}
+

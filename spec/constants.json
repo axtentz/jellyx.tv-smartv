@@ -1,0 +1,106 @@
+{
+  "version": "0.1.7",
+  "smartSource": {
+    "uhdMinWidth": 3800,
+    "highEndMinRamMb": 3500,
+    "defaultAssumedBitrateBps": 25000000,
+    "bandwidthSafetyFactor": 1.25
+  },
+  "networkProbe": {
+    "defaultConservativeBps": 25000000,
+    "minValidProbeBytes": 262144,
+    "maxProbeBytes": 1048576,
+    "timeoutMs": 350
+  },
+  "session": {
+    "initialBackoffMs": 1000,
+    "maxBackoffMs": 30000,
+    "defaultHeader": "Jellyx.tv",
+    "concurrentKeywords": [
+      "pantalla",
+      "simult",
+      "concurrent",
+      "screen",
+      "limit",
+      "límite",
+      "dispositivo",
+      "strike",
+      "exceso",
+      "sesión",
+      "sesion",
+      "bloque",
+      "advertencia",
+      "warning",
+      "cuenta"
+    ],
+    "unauthorizedTokens": [
+      "401",
+      "Unauthorized",
+      "Invalid token"
+    ]
+  },
+  "segments": {
+    "introSkipperTimeoutMs": 3000,
+    "minIntroDurationMs": 15000,
+    "maxIntroDurationMs": 180000,
+    "defaultOutroFallbackMs": 120000,
+    "tvNextEpisodeFallbackSec": 30
+  },
+  "watchdog": {
+    "liveStallMs": 8000,
+    "liveSlowFillMs": 18000,
+    "vodStallMs": 18000,
+    "vodSlowFillMs": 26000,
+    "liveReconnectDelayMs": 800
+  },
+  "latestReleases": {
+    "minMovieYear": 1888,
+    "minSeriesYear": 1920,
+    "movieMaxFutureDays": 14,
+    "seriesMaxFutureDays": 7,
+    "defaultLimit": 16
+  },
+  "ramProfiles": {
+    "lowMaxMb": 1536,
+    "mediumMaxMb": 3499,
+    "budgets": {
+      "LOW": {
+        "posterWidth": 260,
+        "posterQuality": 80,
+        "mseMaxBufferMb": 15,
+        "mseMaxBufferSec": 12,
+        "jassubCanvasHeight": 720,
+        "jassubMemLimitMb": 20,
+        "jassubGlyphLimit": 500,
+        "jassubDefaultEnabled": false
+      },
+      "MEDIUM": {
+        "posterWidth": 340,
+        "posterQuality": 85,
+        "mseMaxBufferMb": 20,
+        "mseMaxBufferSec": 15,
+        "jassubCanvasHeight": 1080,
+        "jassubMemLimitMb": 32,
+        "jassubGlyphLimit": 1000,
+        "jassubDefaultEnabled": true
+      },
+      "HIGH": {
+        "posterWidth": 420,
+        "posterQuality": 90,
+        "mseMaxBufferMb": 30,
+        "mseMaxBufferSec": 20,
+        "jassubCanvasHeight": 1080,
+        "jassubMemLimitMb": 48,
+        "jassubGlyphLimit": 2000,
+        "jassubDefaultEnabled": true
+      }
+    }
+  },
+  "epg": {
+    "windowHours": 12
+  },
+  "ratings": {
+    "cacheTtlDays": 7
+  }
+}
+

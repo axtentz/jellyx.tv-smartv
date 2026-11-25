@@ -1,0 +1,109 @@
+{
+  "suite": "LiveTvChannel",
+  "sourceReference": "data/src/test/java/dev/jdtech/jellyfin/models/LiveTvChannelTest.kt",
+  "collectionTypeCases": [
+    {
+      "raw": "livetv",
+      "expectedType": "LiveTv",
+      "isSupported": true
+    }
+  ],
+  "channelMappingCases": [
+    {
+      "name": "BaseItemDto toJellyxChannel maps channelNumber and currentProgram with canDownload false",
+      "dto": {
+        "id": "00000000-0000-0000-0000-000000000101",
+        "type": "TvChannel",
+        "name": "Canal 5 HD",
+        "channelNumber": "5.1",
+        "currentProgram": {
+          "id": "00000000-0000-0000-0000-000000000201",
+          "name": "Noticiero Nocturno",
+          "overview": "Resumen del día",
+          "startDate": "2026-11-13T20:00:00",
+          "endDate": "2026-11-13T21:00:00",
+          "channelId": "00000000-0000-0000-0000-000000000101"
+        }
+      },
+      "expected": {
+        "id": "00000000-0000-0000-0000-000000000101",
+        "name": "Canal 5 HD",
+        "channelNumber": "5.1",
+        "currentProgramName": "Noticiero Nocturno",
+        "canPlay": true,
+        "canDownload": false
+      }
+    },
+    {
+      "name": "BaseItemDto toJellyxItem supports TV_CHANNEL",
+      "dto": {
+        "id": "00000000-0000-0000-0000-000000000102",
+        "type": "TvChannel",
+        "name": "ESPN",
+        "channelNumber": "102",
+        "currentProgram": null
+      },
+      "expected": {
+        "kind": "JellyxChannel",
+        "channelNumber": "102"
+      }
+    }
+  ],
+  "channelSortingCases": [
+    {
+      "name": "getLiveTvChannels sorts favorite channels first then by number and name",
+      "channels": [
+        {
+          "id": "ch-1",
+          "name": "Canal Uno",
+          "channelNumber": "1",
+          "isFavorite": false
+        },
+        {
+          "id": "ch-2",
+          "name": "Canal Dos",
+          "channelNumber": "20",
+          "isFavorite": true
+        },
+        {
+          "id": "ch-3",
+          "name": "Canal Tres",
+          "channelNumber": "5",
+          "isFavorite": true
+        }
+      ],
+      "expectedOrder": ["ch-3", "ch-2", "ch-1"]
+    }
+  ],
+  "epgResolutionCases": [
+    {
+      "name": "resolves currentProgram and nextProgram from chunked programs response",
+      "now": "2026-11-13T20:15:00Z",
+      "chunkSize": 40,
+      "totalChannels": 41,
+      "targetChannelId": "ch-target",
+      "programs": [
+        {
+          "id": "prog-next",
+          "name": "Programa Siguiente",
+          "channelId": "ch-target",
+          "startDate": "2026-11-13T21:00:00Z",
+          "endDate": "2026-11-13T22:00:00Z"
+        },
+        {
+          "id": "prog-current",
+          "name": "Programa Actual",
+          "channelId": "ch-target",
+          "startDate": "2026-11-13T20:00:00Z",
+          "endDate": "2026-11-13T21:00:00Z"
+        }
+      ],
+      "expected": {
+        "currentProgramName": "Programa Actual",
+        "nextProgramName": "Programa Siguiente",
+        "expectedProgramChunkCalls": 2
+      }
+    }
+  ]
+}
+

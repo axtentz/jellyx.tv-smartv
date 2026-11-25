@@ -1,0 +1,152 @@
+{
+  "suite": "AppUpdateModels",
+  "sourceReference": "core/src/test/java/dev/jdtech/jellyfin/update/AppUpdateModelsTest.kt",
+  "semverCases": [
+    { "remote": "v0.2.0", "current": "0.1.4", "expectedSign": 1 },
+    { "remote": "0.1.4", "current": "0.1.4", "expectedSign": 0 },
+    { "remote": "0.1.3", "current": "0.1.4", "expectedSign": -1 }
+  ],
+  "isUpdateNewerCases": [
+    {
+      "remoteCode": 6,
+      "remoteName": "0.1.4",
+      "currentCode": 5,
+      "currentName": "0.1.4",
+      "expected": true
+    },
+    {
+      "remoteCode": 5,
+      "remoteName": "0.1.4",
+      "currentCode": 5,
+      "currentName": "0.1.4",
+      "expected": false
+    }
+  ],
+  "assetSelectionCases": [
+    {
+      "name": "picks right APK and sha256 sidecar for TV vs Mobile",
+      "assets": [
+        { "name": "jellyx-mobile-v0.2.0-release.apk", "downloadUrl": "https://gh/mobile.apk" },
+        { "name": "jellyx-mobile-v0.2.0-release.apk.sha256", "downloadUrl": "https://gh/mobile.sha256" },
+        { "name": "jellyx-tv-v0.2.0-release.apk", "downloadUrl": "https://gh/tv.apk" },
+        { "name": "jellyx-tv-v0.2.0-release.apk.sha256", "downloadUrl": "https://gh/tv.sha256" }
+      ],
+      "expectedTvDownloadUrl": "https://gh/tv.apk",
+      "expectedTvSha256Url": "https://gh/tv.sha256",
+      "expectedMobileDownloadUrl": "https://gh/mobile.apk"
+    }
+  ],
+  "manifestParseCases": [
+    {
+      "name": "parses multi-platform manifest for tv, mobile, tizen, webos, vidaa",
+      "manifest": {
+        "tv": {
+          "versionName": "0.2.1",
+          "versionCode": 8,
+          "apkUrl": "https://cdn.jellyx.tv/tv.apk",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "mandatory": true
+        },
+        "mobile": {
+          "versionName": "0.2.1",
+          "versionCode": 8,
+          "apkUrl": "https://cdn.jellyx.tv/mobile.apk"
+        },
+        "tizen": {
+          "versionName": "0.2.1",
+          "versionCode": 8,
+          "packageUrl": "https://cdn.jellyx.tv/jellyx.wgt",
+          "bundleUrl": "https://cdn.jellyx.tv/bundle.tar.gz",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "mandatory": false
+        },
+        "webos": {
+          "versionName": "0.2.1",
+          "versionCode": 8,
+          "packageUrl": "https://cdn.jellyx.tv/jellyx.ipk"
+        },
+        "vidaa": {
+          "versionName": "0.2.1",
+          "versionCode": 8,
+          "bundleUrl": "https://cdn.jellyx.tv/vidaa-bundle.zip"
+        }
+      },
+      "expectedPlatforms": {
+        "tv": { "url": "https://cdn.jellyx.tv/tv.apk", "mandatory": true },
+        "mobile": { "url": "https://cdn.jellyx.tv/mobile.apk", "mandatory": false },
+        "tizen": { "url": "https://cdn.jellyx.tv/jellyx.wgt", "mandatory": false },
+        "webos": { "url": "https://cdn.jellyx.tv/jellyx.ipk", "mandatory": false },
+        "vidaa": { "url": "https://cdn.jellyx.tv/vidaa-bundle.zip", "mandatory": false }
+      }
+    },
+    {
+      "name": "returns null for empty manifest",
+      "manifest": {},
+      "expectedNull": true
+    }
+  ],
+  "githubReleaseListCase": {
+    "name": "skips draft and prerelease and picks first stable release",
+    "releases": [
+      {
+        "tag_name": "v0.4.0-draft",
+        "draft": true,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "jellyx-tv-v0.4.0-draft-release.apk",
+            "browser_download_url": "https://gh/draft-tv.apk"
+          }
+        ]
+      },
+      {
+        "tag_name": "v0.3.0-rc1",
+        "draft": false,
+        "prerelease": true,
+        "assets": [
+          {
+            "name": "jellyx-tv-v0.3.0-rc1-release.apk",
+            "browser_download_url": "https://gh/pre-tv.apk"
+          },
+          {
+            "name": "jellyx-mobile-v0.3.0-rc1-release.apk",
+            "browser_download_url": "https://gh/pre-mobile.apk"
+          }
+        ]
+      },
+      {
+        "tag_name": "V0.2.5",
+        "body": "Stable release",
+        "draft": false,
+        "prerelease": false,
+        "assets": [
+          {
+            "name": "jellyx-tv-v0.2.5-release.apk",
+            "browser_download_url": "https://gh/v0.2.5/tv.apk"
+          },
+          {
+            "name": "jellyx-tv-v0.2.5-release.apk.sha256",
+            "browser_download_url": "https://gh/v0.2.5/tv.apk.sha256"
+          },
+          {
+            "name": "jellyx-mobile-v0.2.5-release.apk",
+            "browser_download_url": "https://gh/v0.2.5/mobile.apk"
+          },
+          {
+            "name": "jellyx-mobile-v0.2.5-release.apk.sha256",
+            "browser_download_url": "https://gh/v0.2.5/mobile.apk.sha256"
+          }
+        ]
+      }
+    ],
+    "expected": {
+      "versionName": "0.2.5",
+      "releaseNotes": "Stable release",
+      "tvUrl": "https://gh/v0.2.5/tv.apk",
+      "tvSha256Url": "https://gh/v0.2.5/tv.apk.sha256",
+      "mobileUrl": "https://gh/v0.2.5/mobile.apk",
+      "mobileSha256Url": "https://gh/v0.2.5/mobile.apk.sha256"
+    }
+  }
+}
+

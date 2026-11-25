@@ -1,0 +1,156 @@
+{
+  "suite": "PlayerEngineSelector",
+  "sourceReference": "player/local/src/test/java/dev/jdtech/jellyfin/player/local/domain/PlayerEngineSelectorTest.kt",
+  "hasAssOrSsaSubtitlesCases": [
+    {
+      "name": "detects internal ass subtitle",
+      "streams": [
+        { "type": "SUBTITLE", "codec": "ass", "isExternal": false, "path": null }
+      ],
+      "expected": true
+    },
+    {
+      "name": "detects internal SSA subtitle case-insensitively",
+      "streams": [
+        { "type": "SUBTITLE", "codec": "SSA", "isExternal": false, "path": null }
+      ],
+      "expected": true
+    },
+    {
+      "name": "detects external .ass path with query string",
+      "streams": [
+        {
+          "type": "SUBTITLE",
+          "codec": "",
+          "isExternal": true,
+          "path": "https://jellyx.test/Subs/ep1.ass?api_key=abc123"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "detects external .SSA path with query string",
+      "streams": [
+        {
+          "type": "SUBTITLE",
+          "codec": "",
+          "isExternal": true,
+          "path": "https://jellyx.test/Subs/ep1.SSA?token=xyz"
+        }
+      ],
+      "expected": true
+    },
+    {
+      "name": "returns false for empty stream list",
+      "streams": [],
+      "expected": false
+    },
+    {
+      "name": "returns false for SRT, VTT, PGS or VIDEO stream with ass codec",
+      "streams": [
+        { "type": "VIDEO", "codec": "ass", "isExternal": false, "path": null },
+        {
+          "type": "SUBTITLE",
+          "codec": "subrip",
+          "isExternal": true,
+          "path": "https://jellyx.test/sub.srt"
+        },
+        {
+          "type": "SUBTITLE",
+          "codec": "webvtt",
+          "isExternal": true,
+          "path": "https://jellyx.test/sub.vtt"
+        },
+        { "type": "SUBTITLE", "codec": "pgssub", "isExternal": false, "path": null }
+      ],
+      "expected": false
+    }
+  ],
+  "selectEngineCases": [
+    {
+      "name": "prioritizes explicit mpv user preference over all flags",
+      "input": {
+        "configuredBackend": "mpv",
+        "smartMpvForLiveTv": true,
+        "smartMpvForAssSubtitles": true,
+        "isLiveTv": true,
+        "hasAssSubtitles": true
+      },
+      "expectedDecision": "MPV_USER_PREFERENCE",
+      "expectedDirectLabel": null
+    },
+    {
+      "name": "prioritizes explicit MPV user preference case-insensitively",
+      "input": {
+        "configuredBackend": "MPV",
+        "smartMpvForLiveTv": false,
+        "smartMpvForAssSubtitles": false,
+        "isLiveTv": false,
+        "hasAssSubtitles": false
+      },
+      "expectedDecision": "MPV_USER_PREFERENCE",
+      "expectedDirectLabel": null
+    },
+    {
+      "name": "preselects mpv/jassub pipeline for Live TV when enabled",
+      "input": {
+        "configuredBackend": "exoplayer",
+        "smartMpvForLiveTv": true,
+        "smartMpvForAssSubtitles": true,
+        "isLiveTv": true,
+        "hasAssSubtitles": false
+      },
+      "expectedDecision": "MPV_LIVE_TV",
+      "expectedDirectLabel": "Live TV"
+    },
+    {
+      "name": "falls back to primary native engine for Live TV when smartMpvForLiveTv is disabled",
+      "input": {
+        "configuredBackend": "exoplayer",
+        "smartMpvForLiveTv": false,
+        "smartMpvForAssSubtitles": true,
+        "isLiveTv": true,
+        "hasAssSubtitles": false
+      },
+      "expectedDecision": "EXOPLAYER",
+      "expectedDirectLabel": null
+    },
+    {
+      "name": "preselects ASS/SSA renderer when smartMpvForAssSubtitles is enabled",
+      "input": {
+        "configuredBackend": "exoplayer",
+        "smartMpvForLiveTv": true,
+        "smartMpvForAssSubtitles": true,
+        "isLiveTv": false,
+        "hasAssSubtitles": true
+      },
+      "expectedDecision": "MPV_ASS_SUBTITLES",
+      "expectedDirectLabel": "ASS/SSA"
+    },
+    {
+      "name": "keeps primary engine for ASS/SSA when smartMpvForAssSubtitles is disabled",
+      "input": {
+        "configuredBackend": "exoplayer",
+        "smartMpvForLiveTv": true,
+        "smartMpvForAssSubtitles": false,
+        "isLiveTv": false,
+        "hasAssSubtitles": true
+      },
+      "expectedDecision": "EXOPLAYER",
+      "expectedDirectLabel": null
+    },
+    {
+      "name": "keeps primary engine for standard VOD",
+      "input": {
+        "configuredBackend": "exoplayer",
+        "smartMpvForLiveTv": true,
+        "smartMpvForAssSubtitles": true,
+        "isLiveTv": false,
+        "hasAssSubtitles": false
+      },
+      "expectedDecision": "EXOPLAYER",
+      "expectedDirectLabel": null
+    }
+  ]
+}
+

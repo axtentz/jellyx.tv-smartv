@@ -1,0 +1,451 @@
+{
+  "suite": "SmartSourceSelector",
+  "sourceReference": "player/local/src/test/java/dev/jdtech/jellyfin/player/local/domain/SmartSourceSelectorTest.kt",
+  "cases": [
+    {
+      "name": "selectSource_whenHighEndDvDeviceAndFastNetwork_selects4kDoViRemux",
+      "capabilities": {
+        "supportsDolbyVision": true,
+        "supportsHdr10Plus": true,
+        "supportsHdr10": true,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": false,
+        "totalRamMb": 6144
+      },
+      "estimatedBandwidthBps": 140000000,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dv8",
+          "name": "4k-dv8",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "4k-dv8",
+        "probeInvoked": true
+      }
+    },
+    {
+      "name": "selectSource_whenHighEndDeviceButSlowNetwork_fallsBackTo1080pSdr",
+      "capabilities": {
+        "supportsDolbyVision": true,
+        "supportsHdr10Plus": true,
+        "supportsHdr10": true,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": false,
+        "totalRamMb": 6144
+      },
+      "estimatedBandwidthBps": 95000000,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dv8",
+          "name": "4k-dv8",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "1080p-sdr",
+        "probeInvoked": true
+      }
+    },
+    {
+      "name": "selectSource_whenLowRamOrSdrDevice_alwaysSelects1080pSdrWithoutProbing",
+      "capabilities": {
+        "supportsDolbyVision": false,
+        "supportsHdr10Plus": false,
+        "supportsHdr10": false,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": true,
+        "totalRamMb": 2048
+      },
+      "estimatedBandwidthBps": null,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dv8",
+          "name": "4k-dv8",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "1080p-sdr",
+        "probeInvoked": false
+      }
+    },
+    {
+      "name": "selectSource_whenDeviceLacksDolbyVisionAndSourceIsDoViProfile5_selects1080pSdr",
+      "capabilities": {
+        "supportsDolbyVision": false,
+        "supportsHdr10Plus": true,
+        "supportsHdr10": true,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": false,
+        "totalRamMb": 6144
+      },
+      "estimatedBandwidthBps": null,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dovi-p5",
+          "name": "4k-dovi-p5",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dovi-p5",
+          "size": 1000000,
+          "bitrate": 30000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI",
+              "bitRate": 30000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "1080p-sdr",
+        "probeInvoked": false
+      }
+    },
+    {
+      "name": "selectSource_whenDeviceLacksDolbyVisionButSourceIsDoViWithHdr10Fallback_selects4kHdr",
+      "capabilities": {
+        "supportsDolbyVision": false,
+        "supportsHdr10Plus": true,
+        "supportsHdr10": true,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": false,
+        "totalRamMb": 6144
+      },
+      "estimatedBandwidthBps": 150000000,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dv8-hdr10",
+          "name": "4k-dv8-hdr10",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8-hdr10",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "4k-dv8-hdr10",
+        "probeInvoked": true
+      }
+    },
+    {
+      "name": "selectSource_whenManualSourceIndexProvided_overridesAutomaticSelection",
+      "capabilities": null,
+      "estimatedBandwidthBps": null,
+      "manualSourceIndex": 0,
+      "sources": [
+        {
+          "id": "4k-dv8",
+          "name": "4k-dv8",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "1080p-sdr",
+          "name": "1080p-sdr",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/1080p-sdr",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "4k-dv8",
+        "probeInvoked": false
+      }
+    },
+    {
+      "name": "selectSource_whenLocalSourceExists_alwaysPrioritizesLocalSource",
+      "capabilities": null,
+      "estimatedBandwidthBps": null,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "4k-dv8",
+          "name": "4k-dv8",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/4k-dv8",
+          "size": 1000000,
+          "bitrate": 90000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "hevc",
+              "width": 3840,
+              "height": 2160,
+              "videoRangeType": "DOVI_WITH_HDR10",
+              "bitRate": 90000000
+            }
+          ]
+        },
+        {
+          "id": "local-1080p",
+          "name": "local-1080p",
+          "type": "LOCAL",
+          "path": "/data/local/local-1080p.mkv",
+          "size": 1000000,
+          "bitrate": 6000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 6000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "local-1080p",
+        "probeInvoked": false
+      }
+    },
+    {
+      "name": "selectSource_whenLocalSourceIsIncompleteDotDownloadOrEmpty_ignoresLocalAndSelectsRemote",
+      "capabilities": {
+        "supportsDolbyVision": false,
+        "supportsHdr10Plus": false,
+        "supportsHdr10": false,
+        "supports4kHevcHw": true,
+        "isLowRamDevice": false,
+        "totalRamMb": 4096
+      },
+      "estimatedBandwidthBps": null,
+      "manualSourceIndex": null,
+      "sources": [
+        {
+          "id": "local-downloading",
+          "name": "local-downloading",
+          "type": "LOCAL",
+          "path": "/data/local/ep.download",
+          "size": 1000000,
+          "bitrate": 6000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 6000000
+            }
+          ]
+        },
+        {
+          "id": "local-empty",
+          "name": "local-empty",
+          "type": "LOCAL",
+          "path": "/data/local/local-empty.mkv",
+          "size": 0,
+          "bitrate": 6000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 6000000
+            }
+          ]
+        },
+        {
+          "id": "remote-1080p",
+          "name": "remote-1080p",
+          "type": "REMOTE",
+          "path": "https://jellyx.test/remote-1080p",
+          "size": 1000000,
+          "bitrate": 8000000,
+          "mediaStreams": [
+            {
+              "type": "VIDEO",
+              "codec": "h264",
+              "width": 1920,
+              "height": 1080,
+              "videoRangeType": "SDR",
+              "bitRate": 8000000
+            }
+          ]
+        }
+      ],
+      "expected": {
+        "selectedSourceId": "remote-1080p",
+        "probeInvoked": false
+      }
+    }
+  ]
+}
+

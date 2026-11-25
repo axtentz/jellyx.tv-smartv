@@ -1,0 +1,69 @@
+{
+  "suite": "StreamingPlatformFilter",
+  "sourceReference": "data/src/test/java/dev/jdtech/jellyfin/models/StreamingPlatformFilterTest.kt",
+  "studioMatchCases": [
+    {
+      "platformId": "disney",
+      "matchingStudios": [
+        "Walt Disney Pictures",
+        "Pixar",
+        "Marvel Studios",
+        "Lucasfilm Ltd.",
+        "20th Century Studios"
+      ],
+      "nonMatchingStudios": ["Paramount"]
+    },
+    {
+      "platformId": "prime",
+      "matchingStudios": ["Amazon Studios", "Amazon MGM Studios"],
+      "nonMatchingStudios": []
+    },
+    {
+      "platformId": "hbo",
+      "matchingStudios": ["HBO Max", "Max", "Warner Bros. Pictures", "DC Studios"],
+      "nonMatchingStudios": ["Mad Max Productions", "Miramax"]
+    },
+    {
+      "platformId": "netflix",
+      "matchingStudios": ["Netflix Animation"],
+      "nonMatchingStudios": []
+    },
+    {
+      "platformId": "paramount",
+      "matchingStudios": ["Paramount Pictures", "Showtime", "Nickelodeon", "CBS Studios"],
+      "nonMatchingStudios": []
+    },
+    {
+      "platformId": "apple",
+      "matchingStudios": ["Apple Studios", "Apple Original Films"],
+      "nonMatchingStudios": ["Pineapple Studios"]
+    }
+  ],
+  "matchStudioIdsCase": {
+    "platformId": "disney",
+    "serverStudios": [
+      { "id": "00000000-0000-0000-0000-000000000001", "name": "Marvel Studios" },
+      { "id": "00000000-0000-0000-0000-000000000002", "name": "Pixar Animation Studios" },
+      { "id": "00000000-0000-0000-0000-000000000001", "name": "Marvel" },
+      { "id": "00000000-0000-0000-0000-000000000003", "name": "Paramount Pictures" }
+    ],
+    "expectedIds": [
+      "00000000-0000-0000-0000-000000000001",
+      "00000000-0000-0000-0000-000000000002"
+    ]
+  },
+  "findByQueryCases": [
+    { "query": "  NETFLIX ", "expectedPlatformId": "netflix" },
+    { "query": "Amazon   Prime Video", "expectedPlatformId": "prime" },
+    { "query": "hbo max", "expectedPlatformId": "hbo" },
+    { "query": "MAX", "expectedPlatformId": "hbo" },
+    { "query": "Disney Plus", "expectedPlatformId": "disney" },
+    { "query": "PARAMOUNT+", "expectedPlatformId": "paramount" },
+    { "query": "apple tv plus", "expectedPlatformId": "apple" },
+    { "query": "Unknown Service", "expectedPlatformId": null }
+  ],
+  "findByIdCases": [
+    { "id": "DISNEY", "expectedPlatformId": "disney" }
+  ]
+}
+

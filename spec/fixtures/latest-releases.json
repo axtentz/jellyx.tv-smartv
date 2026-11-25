@@ -1,0 +1,190 @@
+{
+  "suite": "LatestReleasesRanker",
+  "sourceReference": "data/src/test/java/dev/jdtech/jellyfin/models/LatestReleasesRankerTest.kt",
+  "now": "2026-06-15T12:00:00",
+  "movieCases": [
+    {
+      "name": "rankMovies_recentReleasesOutrankBackfilledClassics",
+      "candidates": [
+        {
+          "id": "m-1999",
+          "name": "Classic 1999",
+          "premiereDate": "1999-05-10T00:00:00",
+          "productionYear": 1999,
+          "communityRating": 9.0
+        },
+        {
+          "id": "m-2012",
+          "name": "Classic 2012",
+          "premiereDate": "2012-11-02T00:00:00",
+          "productionYear": 2012,
+          "communityRating": 8.4
+        },
+        {
+          "id": "m-2025",
+          "name": "Streaming 2025",
+          "premiereDate": "2025-12-19T00:00:00",
+          "productionYear": 2025,
+          "communityRating": 7.1
+        },
+        {
+          "id": "m-2026",
+          "name": "Theatrical 2026",
+          "premiereDate": "2026-06-05T00:00:00",
+          "productionYear": 2026,
+          "communityRating": 7.8
+        }
+      ],
+      "expectedOrder": [
+        "Theatrical 2026",
+        "Streaming 2025",
+        "Classic 2012",
+        "Classic 1999"
+      ]
+    },
+    {
+      "name": "rankMovies_excludesFarFutureReleases",
+      "candidates": [
+        {
+          "id": "m-far-premiere",
+          "name": "Far Future Premiere",
+          "premiereDate": "2028-06-15T12:00:00",
+          "productionYear": 2028,
+          "communityRating": null
+        },
+        {
+          "id": "m-far-year",
+          "name": "Far Future Year Only",
+          "premiereDate": null,
+          "productionYear": 2028,
+          "communityRating": null
+        },
+        {
+          "id": "m-near",
+          "name": "Near Future",
+          "premiereDate": "2026-06-22T12:00:00",
+          "productionYear": 2026,
+          "communityRating": null
+        }
+      ],
+      "expectedOrder": ["Near Future"]
+    },
+    {
+      "name": "rankMovies_fallsBackToProductionYearWhenPremiereDateIsNull",
+      "candidates": [
+        {
+          "id": "m-y2024",
+          "name": "Year 2024",
+          "premiereDate": null,
+          "productionYear": 2024,
+          "communityRating": null
+        },
+        {
+          "id": "m-d2025",
+          "name": "Date 2025",
+          "premiereDate": "2025-08-20T00:00:00",
+          "productionYear": 2025,
+          "communityRating": null
+        },
+        {
+          "id": "m-y2026",
+          "name": "Year 2026",
+          "premiereDate": null,
+          "productionYear": 2026,
+          "communityRating": null
+        }
+      ],
+      "expectedOrder": ["Year 2026", "Date 2025", "Year 2024"]
+    }
+  ],
+  "seriesCases": [
+    {
+      "name": "rankSeries_ongoingSeriesWithNewEpisodeOutranksOlderAndBackfilledSeries",
+      "seriesCandidates": [
+        {
+          "id": "s-2008",
+          "name": "Backfilled 2008",
+          "premiereDate": "2008-01-20T00:00:00",
+          "productionYear": 2008,
+          "communityRating": null
+        },
+        {
+          "id": "s-2024",
+          "name": "Dormant 2024",
+          "premiereDate": "2024-10-15T00:00:00",
+          "productionYear": 2024,
+          "communityRating": null
+        },
+        {
+          "id": "s-2020",
+          "name": "Ongoing 2020",
+          "premiereDate": "2020-03-01T00:00:00",
+          "productionYear": 2020,
+          "communityRating": null
+        }
+      ],
+      "latestEpisodeDateBySeriesId": {
+        "s-2020": "2026-06-12T00:00:00"
+      },
+      "expectedOrder": ["Ongoing 2020", "Dormant 2024", "Backfilled 2008"]
+    },
+    {
+      "name": "rankSeries_new2026SeriesRanksAtTopAlongsideOngoing2026Episodes",
+      "seriesCandidates": [
+        {
+          "id": "s-2025",
+          "name": "Older 2025 Series",
+          "premiereDate": "2025-11-01T00:00:00",
+          "productionYear": 2025,
+          "communityRating": null
+        },
+        {
+          "id": "s-ongoing",
+          "name": "Ongoing With Episode",
+          "premiereDate": "2021-09-01T00:00:00",
+          "productionYear": 2021,
+          "communityRating": null
+        },
+        {
+          "id": "s-2026",
+          "name": "New 2026 Series",
+          "premiereDate": "2026-06-14T00:00:00",
+          "productionYear": 2026,
+          "communityRating": null
+        }
+      ],
+      "latestEpisodeDateBySeriesId": {
+        "s-ongoing": "2026-06-10T00:00:00"
+      },
+      "expectedOrder": [
+        "New 2026 Series",
+        "Ongoing With Episode",
+        "Older 2025 Series"
+      ]
+    },
+    {
+      "name": "rankSeries_ignoresFarFutureEpisodes",
+      "seriesCandidates": [
+        {
+          "id": "s-far-ep",
+          "name": "Series With Far Future Episode",
+          "premiereDate": "2023-04-01T00:00:00",
+          "productionYear": 2023,
+          "communityRating": null
+        },
+        {
+          "id": "s-2025",
+          "name": "Series 2025",
+          "premiereDate": "2025-05-01T00:00:00",
+          "productionYear": 2025,
+          "communityRating": null
+        }
+      ],
+      "latestEpisodeDateBySeriesId": {
+        "s-far-ep": "2026-07-15T12:00:00"
+      },
+      "expectedOrder": ["Series 2025", "Series With Far Future Episode"]
+    }
+  ]
+}
+

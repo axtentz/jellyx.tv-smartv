@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jellyx.tv/schemas/update-manifest.schema.json",
+  "title": "Jellyx Update Manifest",
+  "description": "Manifest schema for Jellyx v0.1.7+ across Android TV, Android Mobile, Samsung Tizen, LG webOS, and Hisense VIDAA.",
+  "type": "object",
+  "oneOf": [
+    {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "tv": { "$ref": "#/$defs/platformUpdateInfo" },
+        "mobile": { "$ref": "#/$defs/platformUpdateInfo" },
+        "tizen": { "$ref": "#/$defs/platformUpdateInfo" },
+        "webos": { "$ref": "#/$defs/platformUpdateInfo" },
+        "vidaa": { "$ref": "#/$defs/platformUpdateInfo" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "$ref": "#/$defs/platformUpdateInfo"
+    }
+  ],
+  "$defs": {
+    "platformUpdateInfo": {
+      "type": "object",
+      "required": ["versionName"],
+      "anyOf": [
+        { "required": ["bundleUrl"] },
+        { "required": ["packageUrl"] },
+        { "required": ["apkUrl"] }
+      ],
+      "properties": {
+        "versionName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Semantic version string (e.g., 0.1.7 or 0.2.1)."
+        },
+        "versionCode": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0,
+          "description": "Monotonic numeric build/version code."
+        },
+        "bundleUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "URL to hosted remote web bundle for Smart TV shell."
+        },
+        "packageUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "URL to Smart TV installable package (.wgt, .ipk, etc.)."
+        },
+        "apkUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 1,
+          "description": "URL to Android APK artifact (legacy Android TV / Mobile compatibility)."
+        },
+        "sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[a-fA-F0-9]{64}$",
+          "description": "Optional lowercase/uppercase 64-character SHA-256 digest."
+        },
+        "releaseNotes": {
+          "type": "string",
+          "default": "",
+          "description": "Human-readable changelog / release notes."
+        },
+        "mandatory": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether the update must be applied before continuing."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
+

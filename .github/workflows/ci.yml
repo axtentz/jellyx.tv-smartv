@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify-and-package:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Build Smart TV & browser apps
+        env:
+          VITE_REMOTE_BUNDLE: 'false'
+        run: npm run build
+
+      - name: Package Samsung Tizen (.wgt) & verify gzip budget
+        run: node tools/package-tizen.mjs
+
+      - name: Package LG webOS (.ipk / stage) & verify gzip budget
+        run: node tools/package-webos.mjs
+
+      - name: Upload Smart TV release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jellyx-smarttv-v0.1.7
+          path: |
+            apps/tizen/release/jellyx-tizen-v0.1.7.wgt
+            apps/tizen/release/jellyx-tizen-v0.1.7.wgt.sha256
+            apps/webos/release/
+          if-no-files-found: error

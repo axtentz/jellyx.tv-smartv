@@ -1,0 +1,14 @@
+{
+  "id": "tv.jellyx.app.webos",
+  "version": "0.1.7",
+  "vendor": "Jellyx.tv",
+  "type": "web",
+  "main": "index.html",
+  "title": "Jellyx.tv",
+  "icon": "jellyx-logo-dark.png",
+  "largeIcon": "jellyx-logo-dark.png",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "handlesRelaunch": true,
+  "supportQuickStart": true
+}

@@ -205,6 +205,7 @@ export class JellyfinClient {
   private readonly defaultTimeoutMs: number;
   private readonly fetchFn: HttpFetchFn;
   private readonly now: () => Date;
+  private unauthorizedHandler?: (error: JellyfinHttpError) => void;
 
   constructor(config: JellyfinClientConfig) {
     this.baseUrl = config.baseUrl ? normalizeBaseUrl(config.baseUrl) : "";
@@ -242,7 +243,13 @@ export class JellyfinClient {
     this.accessToken = accessToken;
     if (userId !== undefined) {
       this.userId = userId;
+    } else if (accessToken === undefined) {
+      this.userId = undefined;
     }
+  }
+
+  setUnauthorizedHandler(handler?: (error: JellyfinHttpError) => void): void {
+    this.unauthorizedHandler = handler;
   }
 
   setPlatformProfile(
@@ -338,7 +345,20 @@ export class JellyfinClient {
         } catch {
           errorBody = "";
         }
-        throw new JellyfinHttpError(response.status, response.statusText, url, errorBody);
+        const httpError = new JellyfinHttpError(
+          response.status,
+          response.statusText,
+          url,
+          errorBody
+        );
+        if (response.status === 401) {
+          try {
+            this.unauthorizedHandler?.(httpError);
+          } catch {
+            // Preserve the HTTP error if the handler throws.
+          }
+        }
+        throw httpError;
       }
 
       if (options.allowEmptyResponse || response.status === 204) {

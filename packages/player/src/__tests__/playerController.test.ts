@@ -628,4 +628,201 @@ describe('PlayerController', () => {
     expect(controller.getCurrentUrl()).toBe('https://jf.local/Videos/dv/master.m3u8?Container=mp4');
     expect(controller.getSnapshot().telemetry?.fallbackReason).toBe('DV_MKV_REMUX_HLS');
   });
+
+  it('reports playback start, 10s periodic progress, pause/resume/seek progress, and stopped on stop/ended/block', async () => {
+    const engines: FakeEngine[] = [];
+    const reportPlaybackStart = vi.fn(async () => undefined);
+    const reportPlaybackProgress = vi.fn(async () => undefined);
+    const reportPlaybackStopped = vi.fn(async () => undefined);
+
+    const controller = new PlayerController({
+      platformId: 'webos',
+      capabilities: HIGH_END_CAPS,
+      jellyfinClient: {
+        reportPlaybackStart,
+        reportPlaybackProgress,
+        reportPlaybackStopped,
+      },
+      engineFactories: {
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          engines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    await controller.load({
+      itemId: 'mov-report-1',
+      itemType: 'movie',
+      title: 'Test Movie',
+      playSessionId: 'ps-999',
+      sources: [SOURCE_1080P_SDR],
+      resumePositionMs: 12_000,
+    });
+
+    engines[0]!.emitReadyWithTracks();
+    expect(reportPlaybackStart).toHaveBeenCalledTimes(1);
+    expect(reportPlaybackStart).toHaveBeenCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 120_000_000,
+      IsPaused: false,
+    });
+
+    // Advance 10s while playing -> periodic progress
+    engines[0]!.emit({ type: 'timeUpdate', positionMs: 22_000, durationMs: 600_000 });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reportPlaybackProgress).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 220_000_000,
+      IsPaused: false,
+    });
+
+    // Pause -> progress with IsPaused: true
+    await controller.pause();
+    expect(reportPlaybackProgress).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 220_000_000,
+      IsPaused: true,
+    });
+
+    // Seek while paused -> progress with new PositionTicks and IsPaused: true
+    await controller.seekTo(50_000);
+    expect(reportPlaybackProgress).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 500_000_000,
+      IsPaused: true,
+    });
+
+    // Resume -> progress with IsPaused: false
+    await controller.play();
+    expect(reportPlaybackProgress).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 500_000_000,
+      IsPaused: false,
+    });
+
+    // Ended -> reportPlaybackStopped once (and subsequent stop() does not duplicate)
+    engines[0]!.emit({ type: 'ended' });
+    expect(reportPlaybackStopped).toHaveBeenCalledTimes(1);
+    expect(reportPlaybackStopped).toHaveBeenCalledWith({
+      ItemId: 'mov-report-1',
+      MediaSourceId: 'src-1080p',
+      PlaySessionId: 'ps-999',
+      PositionTicks: 500_000_000,
+    });
+
+    await controller.stop();
+    expect(reportPlaybackStopped).toHaveBeenCalledTimes(1);
+
+    // Guards against missing optional PlaySessionId / LiveStreamId
+    await controller.load({
+      itemId: 'mov-report-2',
+      itemType: 'movie',
+      title: 'No Session Movie',
+      sources: [SOURCE_1080P_SDR],
+    });
+    engines[1]!.emitReadyWithTracks();
+    expect(reportPlaybackStart).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-2',
+      MediaSourceId: 'src-1080p',
+      PositionTicks: 0,
+      IsPaused: false,
+    });
+    await controller.blockByConcurrentLimit('Limit reached');
+    expect(reportPlaybackStopped).toHaveBeenCalledTimes(2);
+    expect(reportPlaybackStopped).toHaveBeenLastCalledWith({
+      ItemId: 'mov-report-2',
+      MediaSourceId: 'src-1080p',
+      PositionTicks: 0,
+    });
+  });
+
+  it('aborts stale load() if blocked during async awaits, blocks on 403 without retrying, and resets only via resetConcurrentBlock()', async () => {
+    const engines: FakeEngine[] = [];
+    const onConcurrentLimitBlocked = vi.fn();
+    let resolveProbe!: (bps: number) => void;
+    let markProbeStarted!: () => void;
+    const probeStarted = new Promise<void>((resolve) => {
+      markProbeStarted = resolve;
+    });
+
+    const controller = new PlayerController({
+      platformId: 'webos',
+      capabilities: HIGH_END_CAPS,
+      onConcurrentLimitBlocked,
+      estimateBandwidthBps: () =>
+        new Promise<number>((resolve) => {
+          resolveProbe = resolve;
+          markProbeStarted();
+        }),
+      engineFactories: {
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          engines.push(eng);
+          return eng;
+        },
+        mseLive: () => {
+          const eng = new FakeEngine('MSE_LIVE_TV');
+          engines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    // Start load with 2 sources so estimateBandwidthBps awaits
+    const loadPromise = controller.load({
+      itemId: 'mov-race',
+      itemType: 'movie',
+      title: 'Race Movie',
+      sources: [SOURCE_4K_HDR, SOURCE_1080P_SDR],
+    });
+
+    await probeStarted;
+
+    // Block while load is awaiting bandwidth probe
+    await controller.blockByConcurrentLimit('Límite alcanzado');
+    expect(onConcurrentLimitBlocked).toHaveBeenCalledTimes(1);
+
+    resolveProbe(50_000_000);
+    await loadPromise;
+
+    // Stale load must NOT mount any engine
+    expect(engines).toHaveLength(0);
+    expect(controller.getSnapshot().isBlockedByConcurrentLimit).toBe(true);
+
+    // Reset concurrent block -> playback allowed again
+    controller.resetConcurrentBlock();
+    expect(controller.getSnapshot().isBlockedByConcurrentLimit).toBe(false);
+
+    // HTTP 403 on Live TV / without refreshSourceUrl triggers blockByConcurrentLimit instead of retrying
+    await controller.load({
+      itemId: 'ch-403',
+      itemType: 'channel',
+      title: 'Live 403',
+      isLiveTv: true,
+      sources: [LIVE_SOURCE_1],
+    });
+    expect(engines).toHaveLength(1);
+    engines[0]!.emitError({
+      code: 'MSE_NETWORK_ERROR',
+      message: 'Forbidden stream',
+      category: 'network',
+      recoverable: false,
+      httpStatus: 403,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().isBlockedByConcurrentLimit).toBe(true);
+    expect(onConcurrentLimitBlocked).toHaveBeenCalledTimes(2);
+  });
 });

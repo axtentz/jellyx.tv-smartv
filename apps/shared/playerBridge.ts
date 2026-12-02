@@ -10,12 +10,13 @@ import {
   type TvPlatformId,
   type VideoRangeType,
 } from '@jellyx/core';
-import type {
-  JellyfinClient,
-  MediaSegment,
-  MediaSourceDto,
-  MediaStreamDto,
-  NetworkBandwidthEstimator,
+import {
+  JellyfinHttpError,
+  type JellyfinClient,
+  type MediaSegment,
+  type MediaSourceDto,
+  type MediaStreamDto,
+  type NetworkBandwidthEstimator,
 } from '@jellyx/jellyfin';
 import type {
   ActiveSubtitleRenderMode,
@@ -45,6 +46,33 @@ export interface PlayerBridgeOptions {
   readonly bandwidthEstimator: NetworkBandwidthEstimator;
   readonly onNavigateBack?: () => void;
   readonly onRequestNextEpisode?: (itemId: string) => void | Promise<void>;
+  readonly onConcurrentLimitBlocked?: (reason: string) => void;
+}
+
+export class PlaybackBlockedError extends Error {
+  readonly errorCode: string;
+  readonly httpStatus?: number;
+
+  constructor(errorCode: string, message?: string, httpStatus?: number) {
+    super(
+      message ??
+        `Tu cuenta superó el límite de pantallas simultáneas autorizadas (${errorCode}).`,
+    );
+    this.name = 'PlaybackBlockedError';
+    this.errorCode = errorCode;
+    this.httpStatus = httpStatus;
+  }
+}
+
+function getHttpStatusFromError(err: unknown): number | undefined {
+  if (err instanceof JellyfinHttpError) return err.status;
+  if (err && typeof err === 'object') {
+    const rec = err as { status?: unknown; statusCode?: unknown; httpStatus?: unknown };
+    if (typeof rec.status === 'number') return rec.status;
+    if (typeof rec.statusCode === 'number') return rec.statusCode;
+    if (typeof rec.httpStatus === 'number') return rec.httpStatus;
+  }
+  return undefined;
 }
 
 function normalizeVideoRangeType(raw?: string | null): VideoRangeType | null {
@@ -242,11 +270,19 @@ function createWebMseDriver(options: MseDriverInitOptions): MseDriver {
     }
     if (events.ERROR) {
       hls.on(events.ERROR, (_evt: unknown, data: unknown) => {
-        const rec = (data ?? {}) as { fatal?: boolean; type?: string; details?: string };
+        const rec = (data ?? {}) as {
+          fatal?: boolean;
+          type?: string;
+          details?: string;
+          response?: { code?: number };
+        };
+        const httpStatus =
+          typeof rec.response?.code === 'number' ? rec.response.code : undefined;
         options.callbacks.onError({
           type: rec.type === 'networkError' ? 'network' : rec.type === 'mediaError' ? 'media' : 'other',
-          fatal: Boolean(rec.fatal),
+          fatal: Boolean(rec.fatal) || httpStatus === 403 || httpStatus === 401,
           details: rec.details ?? 'hls-error',
+          httpStatus,
         });
       });
     }
@@ -399,6 +435,18 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
             options.jellyfin.getIntroSkipperTimestamps(itemId),
           getDirectStreamUrl: (itemId, mediaSourceId, opts) =>
             options.jellyfin.getDirectStreamUrl(itemId, mediaSourceId, opts),
+          reportPlaybackStart: async (info) => {
+            if (!options.jellyfin.getBaseUrl()) return;
+            await options.jellyfin.reportPlaybackStart(info);
+          },
+          reportPlaybackProgress: async (info) => {
+            if (!options.jellyfin.getBaseUrl()) return;
+            await options.jellyfin.reportPlaybackProgress(info);
+          },
+          reportPlaybackStopped: async (info) => {
+            if (!options.jellyfin.getBaseUrl()) return;
+            await options.jellyfin.reportPlaybackStopped(info);
+          },
         },
         segmentProviders: {
           getOfficialSegments: async (id) =>
@@ -421,6 +469,7 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
         },
         onNavigateBack: options.onNavigateBack,
         onRequestNextEpisode: options.onRequestNextEpisode,
+        onConcurrentLimitBlocked: options.onConcurrentLimitBlocked,
       });
 
       coreController = controller;
@@ -469,6 +518,7 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
     async load(uiRequest: UiPlaybackRequest): Promise<void> {
       const controller = await ensureController();
       let sources: JellyxSource[] = [];
+      let playSessionId: string | null = uiRequest.playSessionId ?? null;
 
       if (uiRequest.itemId && options.jellyfin.getBaseUrl()) {
         try {
@@ -476,12 +526,35 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
             mediaSourceId: uiRequest.mediaSourceId ?? undefined,
             liveStreamId: uiRequest.liveStreamId ?? undefined,
           });
+          if (info.PlaySessionId) {
+            playSessionId = info.PlaySessionId;
+          }
+          if (info.ErrorCode && !info.MediaSources?.length) {
+            throw new PlaybackBlockedError(
+              info.ErrorCode,
+              `Tu cuenta superó el límite de pantallas simultáneas autorizadas o la reproducción fue bloqueada (${info.ErrorCode}).`,
+            );
+          }
           if (info.MediaSources && info.MediaSources.length > 0) {
             sources = info.MediaSources.map((ms) =>
               mapMediaSource(ms, uiRequest.sourceUrl),
             );
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof PlaybackBlockedError) {
+            await controller.blockByConcurrentLimit(err.message);
+            throw err;
+          }
+          const httpStatus = getHttpStatusFromError(err);
+          if (httpStatus === 403) {
+            await controller.blockByConcurrentLimit(
+              'Tu cuenta superó el límite de pantallas simultáneas autorizadas. La reproducción se detuvo.',
+            );
+            throw err;
+          }
+          if (httpStatus === 401) {
+            throw err;
+          }
           // Offline / demo fallback uses sourceUrl directly
         }
       }
@@ -536,6 +609,7 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
         resumePositionMs: uiRequest.startPositionMs ?? null,
         isLiveTv: uiRequest.isLiveTv,
         liveStreamId: uiRequest.liveStreamId ?? null,
+        playSessionId,
         preferredEngine: uiRequest.preferredEngine ?? null,
         forceVttLite: (uiRequest.subtitleMode ?? subtitlePref) === 'vtt_lite',
         hasNextEpisode: Boolean(uiRequest.nextEpisodeId),
@@ -621,6 +695,20 @@ export function createUiPlayerBridge(options: PlayerBridgeOptions): UiPlayerCont
     async forceStop(reason?: string): Promise<void> {
       const controller = await ensureController();
       await controller.blockByConcurrentLimit(reason);
+    },
+
+    resetConcurrentBlock(): void {
+      if (coreController) {
+        coreController.resetConcurrentBlock();
+      } else if (snapshot.isBlockedByConcurrentLimit) {
+        snapshot = {
+          ...snapshot,
+          state: 'IDLE',
+          isBlockedByConcurrentLimit: false,
+          errorMessage: null,
+        };
+        emitSnapshot();
+      }
     },
 
     async dispose(): Promise<void> {

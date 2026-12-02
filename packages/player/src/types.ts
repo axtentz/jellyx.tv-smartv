@@ -86,6 +86,7 @@ export interface PlaybackRequest {
   resumePositionMs?: number | null;
   isLiveTv?: boolean;
   liveStreamId?: string | null;
+  playSessionId?: string | null;
   manualSourceIndex?: number | null;
   preferredEngine?: PlayerEngineId | null;
   forceVttLite?: boolean;

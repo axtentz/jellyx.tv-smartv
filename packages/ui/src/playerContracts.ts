@@ -143,5 +143,6 @@ export interface PlayerController {
   setVolume?(volume: number): void;
   setSubtitleRenderPreference?(mode: SubtitleRenderPreference): void;
   forceStop?(reason?: string): Promise<void> | void;
+  resetConcurrentBlock?(): void;
   dispose(): Promise<void> | void;
 }

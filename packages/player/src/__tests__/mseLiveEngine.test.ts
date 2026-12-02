@@ -164,4 +164,50 @@ describe('MseLiveEngine', () => {
     });
     expect(events.some((e) => e.type === 'error')).toBe(true);
   });
+
+  it('does not retry HTTP 403/401 network errors and emits non-recoverable error with httpStatus', async () => {
+    const video = createBareVideoElement();
+    let capturedInit: MseDriverInitOptions | null = null;
+    const driver: MseDriver = {
+      load: vi.fn(),
+      startLoad: vi.fn(),
+      destroy: vi.fn(),
+    };
+
+    const engine = new MseLiveEngine({
+      videoElement: video,
+      driverFactory: (opts) => {
+        capturedInit = opts;
+        return driver;
+      },
+      maxNetworkRetries: 2,
+    });
+
+    const events: PlayerEngineEvent[] = [];
+    engine.onEvent((e) => events.push(e));
+
+    await engine.load({
+      url: LIVE_SOURCE.path,
+      source: LIVE_SOURCE,
+      startPositionMs: 0,
+      isLiveTv: true,
+    });
+
+    capturedInit!.callbacks.onError({
+      type: 'network',
+      fatal: true,
+      details: 'manifestLoadError',
+      httpStatus: 403,
+    });
+
+    expect(driver.startLoad).not.toHaveBeenCalled();
+    const errEvt = events.find((e) => e.type === 'error');
+    expect(errEvt).toMatchObject({
+      type: 'error',
+      error: {
+        httpStatus: 403,
+        recoverable: false,
+      },
+    });
+  });
 });

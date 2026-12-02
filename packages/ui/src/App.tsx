@@ -8,7 +8,7 @@ import {
   onMount,
   type Component,
 } from 'solid-js';
-import { mapKeyEventToAction, type DeepLinkIntent } from '@jellyx/platform';
+import type { DeepLinkIntent } from '@jellyx/platform';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { ConcurrentScreenAlertModal } from './components/ConcurrentScreenAlertModal';
 import { JellyxStartupSplash } from './components/JellyxStartupSplash';
@@ -25,10 +25,17 @@ import { SetupScreen } from './screens/SetupScreen';
 import type { UiServices } from './serviceContracts';
 import {
   defaultSpatialNav,
-  type NavDirection,
   type SpatialNavigationEngine,
 } from './spatial/spatialNav';
 import { AppStoreProvider, createAppStore, type AppRoute } from './state/appStore';
+import {
+  CONCURRENT_FORCE_STOP_HEADER,
+  CONCURRENT_FORCE_STOP_MESSAGE,
+  handleAppRemoteKeyDown,
+  handleAppResume,
+  handleAppSessionAlert,
+  handleBlockingModalConfirm,
+} from './state/appSessionActions';
 import { buildCssVarsFromTheme } from './utils/uiHelpers';
 
 export interface JellyxSmartTvAppProps {
@@ -36,26 +43,6 @@ export interface JellyxSmartTvAppProps {
   readonly initialRoute?: AppRoute;
   readonly skipSplash?: boolean;
   readonly nav?: SpatialNavigationEngine;
-}
-
-const DIRECTION_ACTIONS: ReadonlySet<string> = new Set([
-  'UP',
-  'DOWN',
-  'LEFT',
-  'RIGHT',
-]);
-
-function isTextInputElement(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const tagName = (target as { tagName?: string }).tagName;
-  if (!tagName) return false;
-  const upper = tagName.toUpperCase();
-  if (upper === 'TEXTAREA') return true;
-  if (upper === 'INPUT') {
-    const type = ((target as { type?: string }).type ?? 'text').toLowerCase();
-    return type === 'text' || type === 'password' || type === 'url' || type === 'search';
-  }
-  return false;
 }
 
 export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
@@ -128,11 +115,7 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
         }
       },
       onResume: (intent?: unknown) => {
-        store.setPlatformInfo({ isSuspended: false });
-        props.services.session?.resume();
-        if (intent && typeof intent === 'object' && 'kind' in intent) {
-          handleDeepLink(intent as DeepLinkIntent);
-        }
+        handleAppResume(props.services, store, intent, handleDeepLink);
       },
       onDeepLink: (intent: unknown) => {
         if (intent && typeof intent === 'object' && 'kind' in intent) {
@@ -155,24 +138,28 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
     if (props.services.session) {
       cleanups.push(
         props.services.session.onAlert((alert) => {
-          if (alert.kind === 'DisplayMessage') {
-            if (alert.isConcurrentStreamBlock) {
-              void props.services.player.forceStop?.(alert.text);
-            }
-            store.showConcurrentAlert({
-              header: alert.header,
-              text: alert.text,
-              isBlocking: alert.isConcurrentStreamBlock,
-            });
-          } else if (alert.kind === 'ForceStopPlayback') {
-            void props.services.player.forceStop?.('Reproducción detenida por el servidor');
-          } else if (alert.kind === 'SessionRevoked') {
-            void props.services.player.stop();
-            store.clearSession();
-          }
+          handleAppSessionAlert(alert, props.services, store);
         }),
       );
     }
+
+    // 5b. Sync player-initiated concurrent limit block (e.g. HTTP 403 / PlaybackInfo.ErrorCode)
+    let wasBlockedByConcurrentLimit = Boolean(
+      props.services.player.getSnapshot().isBlockedByConcurrentLimit,
+    );
+    cleanups.push(
+      props.services.player.subscribe((snap) => {
+        const isBlocked = Boolean(snap.isBlockedByConcurrentLimit);
+        if (isBlocked && !wasBlockedByConcurrentLimit && !store.state.concurrentAlert.visible) {
+          store.showConcurrentAlert({
+            header: CONCURRENT_FORCE_STOP_HEADER,
+            text: snap.errorMessage || CONCURRENT_FORCE_STOP_MESSAGE,
+            isBlocking: true,
+          });
+        }
+        wasBlockedByConcurrentLimit = isBlocked;
+      }),
+    );
 
     // 6. Launch deep link + silent OTA update check
     void props.services.platform
@@ -191,81 +178,7 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
 
     // 7. Global TV D-pad & Remote key capture
     const onKeyDown = (event: KeyboardEvent): void => {
-      const action = mapKeyEventToAction(
-        props.services.platform.id,
-        event.keyCode,
-        event.key,
-      );
-      if (action === 'NONE') return;
-
-      // Strict non-evadible lock when ConcurrentScreenAlertModal is blocking
-      if (store.state.concurrentAlert.visible && store.state.concurrentAlert.isBlocking) {
-        if (action === 'BACK' || action === 'EXIT') {
-          event.preventDefault();
-          event.stopPropagation();
-          return;
-        }
-      }
-
-      const inTextInput = isTextInputElement(event.target);
-
-      if (DIRECTION_ACTIONS.has(action)) {
-        if (inTextInput && (action === 'LEFT' || action === 'RIGHT')) {
-          return;
-        }
-        event.preventDefault();
-        nav.move(action as NavDirection);
-        return;
-      }
-
-      if (action === 'SELECT') {
-        if (inTextInput) {
-          return;
-        }
-        event.preventDefault();
-        nav.activateCurrent();
-        return;
-      }
-
-      if (action === 'BACK') {
-        event.preventDefault();
-        const handled = store.goBack();
-        if (!handled && !store.state.concurrentAlert.visible) {
-          // At root without active traps
-          return;
-        }
-        return;
-      }
-
-      if (action === 'EXIT') {
-        event.preventDefault();
-        void props.services.platform.exitApp();
-        return;
-      }
-
-      // Media transport keys routed to PlayerController
-      if (store.state.currentRoute.name === 'player') {
-        if (action === 'PLAY') {
-          event.preventDefault();
-          void props.services.player.play();
-        } else if (action === 'PAUSE') {
-          event.preventDefault();
-          void props.services.player.pause();
-        } else if (action === 'PLAY_PAUSE') {
-          event.preventDefault();
-          void props.services.player.togglePlayPause();
-        } else if (action === 'STOP') {
-          event.preventDefault();
-          void props.services.player.stop();
-          store.goBack();
-        } else if (action === 'REWIND') {
-          event.preventDefault();
-          void props.services.player.seekBy(-10_000);
-        } else if (action === 'FAST_FORWARD') {
-          event.preventDefault();
-          void props.services.player.seekBy(10_000);
-        }
-      }
+      handleAppRemoteKeyDown(event, props.services, store, nav);
     };
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -411,6 +324,8 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
           <Match when={store.state.currentRoute.name === 'settings'}>
             <SettingsScreen
               setup={props.services.setup}
+              jellyfin={props.services.jellyfin}
+              session={props.services.session}
               updater={props.services.updater}
             />
           </Match>
@@ -435,14 +350,7 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
             isBlocking={store.state.concurrentAlert.isBlocking}
             nav={nav}
             onConfirm={() => {
-              const wasBlocking = store.state.concurrentAlert.isBlocking;
-              store.dismissConcurrentAlert(true);
-              if (wasBlocking) {
-                if (store.state.currentRoute.name === 'player') {
-                  store.goBack();
-                }
-                void props.services.platform.exitApp();
-              }
+              handleBlockingModalConfirm(props.services, store);
             }}
           />
         </Show>

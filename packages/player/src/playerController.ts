@@ -35,6 +35,39 @@ import type {
 import { isHdrStream } from './engines/baseEngine';
 import { BufferingWatchdog, type WatchdogTimeoutEvent } from './watchdog';
 
+export class PlaybackBlockedError extends Error {
+  readonly errorCode: string;
+  readonly httpStatus?: number;
+
+  constructor(errorCode: string, message?: string, httpStatus?: number) {
+    super(
+      message ??
+        `Tu cuenta superó el límite de pantallas simultáneas autorizadas (${errorCode}).`,
+    );
+    this.name = 'PlaybackBlockedError';
+    this.errorCode = errorCode;
+    this.httpStatus = httpStatus;
+  }
+}
+
+function isConcurrentBlockError(err: unknown): boolean {
+  if (err instanceof PlaybackBlockedError) return true;
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as {
+    name?: unknown;
+    errorCode?: unknown;
+    ErrorCode?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    httpStatus?: unknown;
+  };
+  if (rec.name === 'PlaybackBlockedError') return true;
+  if (typeof rec.errorCode === 'string' && rec.errorCode.trim().length > 0) return true;
+  if (typeof rec.ErrorCode === 'string' && rec.ErrorCode.trim().length > 0) return true;
+  if (rec.status === 403 || rec.statusCode === 403 || rec.httpStatus === 403) return true;
+  return false;
+}
+
 export interface PlayerJellyfinBridge {
   closeLiveStream?: (liveStreamId: string) => Promise<void>;
   getMediaSegments?: (itemId: string) => Promise<Array<{ type: string; startMs: number; endMs: number }>>;
@@ -44,6 +77,30 @@ export interface PlayerJellyfinBridge {
     mediaSourceId: string,
     options?: { container?: string; liveStreamId?: string },
   ) => string;
+  reportPlaybackStart?: (info: {
+    ItemId: string;
+    MediaSourceId?: string;
+    PlaySessionId?: string;
+    LiveStreamId?: string;
+    PositionTicks?: number;
+    IsPaused?: boolean;
+  }) => Promise<void>;
+  reportPlaybackProgress?: (info: {
+    ItemId: string;
+    MediaSourceId?: string;
+    PlaySessionId?: string;
+    LiveStreamId?: string;
+    PositionTicks: number;
+    IsPaused?: boolean;
+  }) => Promise<void>;
+  reportPlaybackStopped?: (info: {
+    ItemId: string;
+    MediaSourceId?: string;
+    PlaySessionId?: string;
+    LiveStreamId?: string;
+    PositionTicks?: number;
+    Failed?: boolean;
+  }) => Promise<void>;
 }
 
 export interface PlayerEngineFactories {
@@ -79,6 +136,7 @@ export interface PlayerControllerConfig {
   onReadyForAdjacentPreload?: (itemId: string) => void | Promise<void>;
   onRequestNextEpisode?: (itemId: string) => void | Promise<void>;
   onNavigateBack?: () => void;
+  onConcurrentLimitBlocked?: (reason: string) => void;
   onSnapshot?: (snapshot: PlayerControllerSnapshot) => void;
   watchdog?: BufferingWatchdog;
 }
@@ -241,6 +299,9 @@ export class PlayerController {
   private liveReconnectAttempts = 0;
   private liveFailoverCount = 0;
   private liveReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private progressReportTimer: ReturnType<typeof setInterval> | null = null;
+  private playbackStartedReported = false;
+  private playbackStoppedReported = false;
   private preloadedForItemId: string | null = null;
   private loadGeneration = 0;
   private destroyed = false;
@@ -299,6 +360,113 @@ export class PlayerController {
     if (this.liveReconnectTimer !== null) {
       clearTimeout(this.liveReconnectTimer);
       this.liveReconnectTimer = null;
+    }
+  }
+
+  private clearProgressReportTimer(): void {
+    if (this.progressReportTimer !== null) {
+      clearInterval(this.progressReportTimer);
+      this.progressReportTimer = null;
+    }
+  }
+
+  private startProgressReportTimer(): void {
+    this.clearProgressReportTimer();
+    if (!this.config.jellyfinClient?.reportPlaybackProgress) return;
+    this.progressReportTimer = setInterval(() => {
+      if (
+        this.destroyed ||
+        this.snapshot.isBlockedByConcurrentLimit ||
+        this.snapshot.state !== 'PLAYING'
+      ) {
+        return;
+      }
+      this.reportPlaybackProgressNow(false);
+    }, 10_000);
+  }
+
+  private buildPlaybackReportFields(): {
+    ItemId: string;
+    MediaSourceId?: string;
+    PlaySessionId?: string;
+    LiveStreamId?: string;
+    PositionTicks: number;
+  } | null {
+    const itemId = this.currentRequest?.itemId;
+    if (!itemId) return null;
+    const posMs = Number.isFinite(this.snapshot.positionMs)
+      ? Math.max(0, this.snapshot.positionMs)
+      : 0;
+    const payload: {
+      ItemId: string;
+      MediaSourceId?: string;
+      PlaySessionId?: string;
+      LiveStreamId?: string;
+      PositionTicks: number;
+    } = {
+      ItemId: itemId,
+      PositionTicks: Math.round(posMs * 10_000),
+    };
+    if (this.currentSource?.id) {
+      payload.MediaSourceId = this.currentSource.id;
+    }
+    if (this.currentRequest?.playSessionId) {
+      payload.PlaySessionId = this.currentRequest.playSessionId;
+    }
+    const liveStreamId =
+      this.snapshot.liveStreamId ?? this.currentSource?.liveStreamId;
+    if (liveStreamId) {
+      payload.LiveStreamId = liveStreamId;
+    }
+    return payload;
+  }
+
+  private reportPlaybackStartNow(isPaused = false): void {
+    const report = this.config.jellyfinClient?.reportPlaybackStart;
+    if (!report) return;
+    const base = this.buildPlaybackReportFields();
+    if (!base) return;
+    this.playbackStartedReported = true;
+    this.playbackStoppedReported = false;
+    try {
+      const res = report({ ...base, IsPaused: isPaused });
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => undefined);
+      }
+    } catch {
+      // Best-effort playback reporting
+    }
+  }
+
+  private reportPlaybackProgressNow(isPaused: boolean): void {
+    const report = this.config.jellyfinClient?.reportPlaybackProgress;
+    if (!report) return;
+    const base = this.buildPlaybackReportFields();
+    if (!base) return;
+    try {
+      const res = report({ ...base, IsPaused: isPaused });
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => undefined);
+      }
+    } catch {
+      // Best-effort playback reporting
+    }
+  }
+
+  private reportPlaybackStoppedNow(): void {
+    if (this.playbackStoppedReported) return;
+    const base = this.buildPlaybackReportFields();
+    if (!base) return;
+    this.playbackStoppedReported = true;
+    const report = this.config.jellyfinClient?.reportPlaybackStopped;
+    if (!report) return;
+    try {
+      const res = report(base);
+      if (res && typeof res.catch === 'function') {
+        res.catch(() => undefined);
+      }
+    } catch {
+      // Best-effort playback reporting
     }
   }
 
@@ -614,7 +782,30 @@ export class PlayerController {
 
   private async handleEngineError(error: PlayerEngineError): Promise<void> {
     if (this.snapshot.isBlockedByConcurrentLimit || this.destroyed) return;
+
+    if (
+      error.httpStatus === 403 &&
+      (!error.recoverable || this.snapshot.isLiveTv || !this.config.refreshSourceUrl)
+    ) {
+      await this.blockByConcurrentLimit(
+        error.message ||
+          'Tu cuenta superó el límite de pantallas simultáneas autorizadas. La reproducción se detuvo.',
+      );
+      return;
+    }
+
+    if (error.httpStatus === 401) {
+      this.watchdog.cancel();
+      this.clearProgressReportTimer();
+      this.updateSnapshot({
+        state: 'ERROR',
+        errorMessage: error.message,
+      });
+      return;
+    }
+
     if (!this.currentRequest || !this.currentSource) {
+      this.clearProgressReportTimer();
       this.updateSnapshot({ state: 'ERROR', errorMessage: error.message });
       return;
     }
@@ -697,6 +888,7 @@ export class PlayerController {
     }
 
     this.watchdog.cancel();
+    this.clearProgressReportTimer();
     this.updateSnapshot({
       state: 'ERROR',
       errorMessage: error.message,
@@ -857,8 +1049,11 @@ export class PlayerController {
     startPositionMs: number,
     resolvedUrl: string,
   ): Promise<void> {
-    await this.releaseCurrentEngine();
     const gen = this.loadGeneration;
+    await this.releaseCurrentEngine();
+    if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+      return;
+    }
     const engine = this.createEngine(engineId);
     this.engine = engine;
     this.currentSource = source;
@@ -900,6 +1095,7 @@ export class PlayerController {
       if (gen !== this.loadGeneration || this.destroyed) return;
       switch (event.type) {
         case 'stateChange': {
+          const prevState = this.snapshot.state;
           if (event.state === 'READY' || event.state === 'PLAYING') {
             this.watchdog.cancel();
             this.liveReconnectAttempts = 0;
@@ -914,10 +1110,35 @@ export class PlayerController {
             });
             this.applySessionPreferencesIfNeeded(engine.getTracks());
             this.triggerAdjacentPreloadIfReady();
+            if (event.state === 'PLAYING') {
+              if (!this.playbackStartedReported) {
+                this.reportPlaybackStartNow(false);
+              } else if (prevState === 'PAUSED') {
+                this.reportPlaybackProgressNow(false);
+              }
+              this.startProgressReportTimer();
+            }
+          } else if (event.state === 'PAUSED') {
+            this.clearProgressReportTimer();
+            this.updateSnapshot({ state: 'PAUSED' });
+            if (
+              prevState !== 'PAUSED' &&
+              this.playbackStartedReported &&
+              !this.playbackStoppedReported
+            ) {
+              this.reportPlaybackProgressNow(true);
+            }
           } else if (event.state === 'BUFFERING') {
             this.updateSnapshot({ state: 'BUFFERING' });
             this.startWatchdogForCurrentEngine();
           } else {
+            if (
+              event.state === 'ERROR' ||
+              event.state === 'ENDED' ||
+              event.state === 'IDLE'
+            ) {
+              this.clearProgressReportTimer();
+            }
             this.updateSnapshot({ state: event.state });
           }
           break;
@@ -953,6 +1174,7 @@ export class PlayerController {
         }
         case 'ended': {
           this.watchdog.cancel();
+          this.clearProgressReportTimer();
           if (this.snapshot.isLiveTv) {
             if (this.liveReconnectAttempts < 1) {
               this.scheduleLiveReconnect('LIVE_UNEXPECTED_ENDED');
@@ -960,6 +1182,7 @@ export class PlayerController {
               void this.failoverLiveTvEngine('LIVE_UNEXPECTED_ENDED');
             }
           } else {
+            this.reportPlaybackStoppedNow();
             this.updateSnapshot({ state: 'ENDED' });
           }
           break;
@@ -1007,12 +1230,20 @@ export class PlayerController {
 
     try {
       await engine.load(loadPayload);
-      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit) {
+      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
         return;
       }
       await engine.play();
+      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+        return;
+      }
     } catch (err) {
-      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit) {
+      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+        return;
+      }
+      if (isConcurrentBlockError(err)) {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.blockByConcurrentLimit(message);
         return;
       }
       const message = err instanceof Error ? err.message : String(err);
@@ -1041,9 +1272,19 @@ export class PlayerController {
     }
 
     this.loadGeneration += 1;
+    const gen = this.loadGeneration;
     this.clearLiveReconnectTimer();
+    this.clearProgressReportTimer();
     this.watchdog.cancel();
+    if (this.currentRequest && this.playbackStartedReported && !this.playbackStoppedReported) {
+      this.reportPlaybackStoppedNow();
+    }
+    this.playbackStartedReported = false;
+    this.playbackStoppedReported = false;
     await this.closeActiveLiveStream();
+    if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+      return;
+    }
 
     this.currentRequest = request;
     this.segments = [];
@@ -1062,76 +1303,91 @@ export class PlayerController {
             this.config.bandwidthEstimator!.estimateBandwidthBps({ streamUrl })
         : undefined);
 
-    const selection = await selectSourceAsync({
-      sources: request.sources,
-      capabilities: this.config.capabilities,
-      estimateBandwidthBps: estimator,
-      manualSourceIndex: request.manualSourceIndex,
-    });
+    try {
+      const selection = await selectSourceAsync({
+        sources: request.sources,
+        capabilities: this.config.capabilities,
+        estimateBandwidthBps: estimator,
+        manualSourceIndex: request.manualSourceIndex,
+      });
+      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+        return;
+      }
 
-    const selectedSource = selection.source;
-    const liveStreamId =
-      request.liveStreamId ?? selectedSource.liveStreamId ?? null;
-    const startPositionMs = isLiveTv
-      ? 0
-      : Math.max(0, request.resumePositionMs ?? 0);
+      const selectedSource = selection.source;
+      const liveStreamId =
+        request.liveStreamId ?? selectedSource.liveStreamId ?? null;
+      const startPositionMs = isLiveTv
+        ? 0
+        : Math.max(0, request.resumePositionMs ?? 0);
 
-    let selectionReason = 'DEFAULT';
-    if (request.manualSourceIndex !== null && request.manualSourceIndex !== undefined) {
-      selectionReason = 'MANUAL_SOURCE';
-    } else if (selectedSource.type === 'LOCAL') {
-      selectionReason = 'LOCAL_SOURCE';
-    } else if (request.sources.length === 1) {
-      selectionReason = 'SINGLE_SOURCE';
-    } else if (!isHighEndDevice(this.config.capabilities)) {
-      selectionReason = 'LOW_RAM_OR_SDR_DEVICE';
-    } else if (selection.probeInvoked && is4kOrHdrSource(selectedSource)) {
-      selectionReason = 'HIGH_END_BANDWIDTH_OK';
-    } else {
-      selectionReason = 'FALLBACK_1080P_SDR';
+      let selectionReason = 'DEFAULT';
+      if (request.manualSourceIndex !== null && request.manualSourceIndex !== undefined) {
+        selectionReason = 'MANUAL_SOURCE';
+      } else if (selectedSource.type === 'LOCAL') {
+        selectionReason = 'LOCAL_SOURCE';
+      } else if (request.sources.length === 1) {
+        selectionReason = 'SINGLE_SOURCE';
+      } else if (!isHighEndDevice(this.config.capabilities)) {
+        selectionReason = 'LOW_RAM_OR_SDR_DEVICE';
+      } else if (selection.probeInvoked && is4kOrHdrSource(selectedSource)) {
+        selectionReason = 'HIGH_END_BANDWIDTH_OK';
+      } else {
+        selectionReason = 'FALLBACK_1080P_SDR';
+      }
+
+      const engineId = selectWebPlayerEngine({
+        platform: this.config.platformId,
+        isLiveTv,
+        preferredBackend: request.preferredEngine,
+      });
+
+      this.updateSnapshot({
+        state: 'LOADING',
+        title: request.title,
+        subtitleTitle: request.subtitleTitle ?? null,
+        positionMs: startPositionMs,
+        durationMs: Math.max(0, request.durationMs ?? 0),
+        bufferedAheadMs: 0,
+        tracks: [],
+        activeAudioTrackId: null,
+        activeSubtitleTrackId: null,
+        activeSubtitleText: null,
+        activeSegment: null,
+        nextEpisodeCountdownSec: null,
+        errorMessage: null,
+        isLiveTv,
+        liveStreamId,
+      });
+
+      void this.resolveItemSegments(request);
+
+      const { url, fallbackReason } = await this.resolvePlaybackUrl(
+        request,
+        selectedSource,
+        startPositionMs,
+      );
+      if (gen !== this.loadGeneration || this.snapshot.isBlockedByConcurrentLimit || this.destroyed) {
+        return;
+      }
+
+      await this.mountSourceOnEngine(
+        { ...request, isLiveTv },
+        selectedSource,
+        engineId,
+        selectionReason,
+        fallbackReason,
+        startPositionMs,
+        url,
+      );
+    } catch (err) {
+      if (isConcurrentBlockError(err)) {
+        const message = err instanceof Error ? err.message : String(err);
+        await this.blockByConcurrentLimit(message);
+        return;
+      }
+      throw err;
     }
-
-    const engineId = selectWebPlayerEngine({
-      platform: this.config.platformId,
-      isLiveTv,
-      preferredBackend: request.preferredEngine,
-    });
-
-    this.updateSnapshot({
-      state: 'LOADING',
-      title: request.title,
-      subtitleTitle: request.subtitleTitle ?? null,
-      positionMs: startPositionMs,
-      durationMs: Math.max(0, request.durationMs ?? 0),
-      bufferedAheadMs: 0,
-      tracks: [],
-      activeAudioTrackId: null,
-      activeSubtitleTrackId: null,
-      activeSubtitleText: null,
-      activeSegment: null,
-      nextEpisodeCountdownSec: null,
-      errorMessage: null,
-      isLiveTv,
-      liveStreamId,
-    });
-
-    void this.resolveItemSegments(request);
-
-    const { url, fallbackReason } = await this.resolvePlaybackUrl(
-      request,
-      selectedSource,
-      startPositionMs,
-    );
-
-    await this.mountSourceOnEngine(
-      { ...request, isLiveTv },
-      selectedSource,
-      engineId,
-      selectionReason,
-      fallbackReason,
-      startPositionMs,
-      url,
-    );
   }
 
   /**
@@ -1150,18 +1406,40 @@ export class PlayerController {
       throw new Error('Playback blocked by concurrent screen limit');
     }
     if (!this.engine) return;
+    const prevState = this.snapshot.state;
     await this.engine.play();
+    if (prevState === 'PAUSED' && this.snapshot.state === 'PAUSED') {
+      this.updateSnapshot({ state: 'PLAYING' });
+      if (this.playbackStartedReported && !this.playbackStoppedReported) {
+        this.reportPlaybackProgressNow(false);
+      }
+      this.startProgressReportTimer();
+    }
   }
 
   async pause(): Promise<void> {
     if (!this.engine) return;
+    const prevState = this.snapshot.state;
     await this.engine.pause();
+    this.clearProgressReportTimer();
+    if (this.snapshot.state !== 'PAUSED') {
+      this.updateSnapshot({ state: 'PAUSED' });
+      if (
+        prevState !== 'PAUSED' &&
+        this.playbackStartedReported &&
+        !this.playbackStoppedReported
+      ) {
+        this.reportPlaybackProgressNow(true);
+      }
+    }
   }
 
   async stop(): Promise<void> {
     this.loadGeneration += 1;
     this.clearLiveReconnectTimer();
+    this.clearProgressReportTimer();
     this.watchdog.cancel();
+    this.reportPlaybackStoppedNow();
     await this.releaseCurrentEngine();
     await this.closeActiveLiveStream();
     this.updateSnapshot({
@@ -1184,6 +1462,9 @@ export class PlayerController {
     await this.engine.seekTo(clamped);
     this.updateSnapshot({ positionMs: clamped });
     this.updateSegmentsAndCountdown(clamped);
+    if (this.playbackStartedReported && !this.playbackStoppedReported) {
+      this.reportPlaybackProgressNow(this.snapshot.state === 'PAUSED');
+    }
   }
 
   async selectAudioTrack(trackId: string): Promise<void> {
@@ -1263,7 +1544,9 @@ export class PlayerController {
   ): Promise<void> {
     this.loadGeneration += 1;
     this.clearLiveReconnectTimer();
+    this.clearProgressReportTimer();
     this.watchdog.cancel();
+    this.reportPlaybackStoppedNow();
 
     if (this.engine) {
       try {
@@ -1281,6 +1564,20 @@ export class PlayerController {
       errorMessage: reason,
       activeSegment: null,
       nextEpisodeCountdownSec: null,
+    });
+    this.config.onConcurrentLimitBlocked?.(reason);
+  }
+
+  /**
+   * Resets the concurrent-screen block flag ONLY after the user confirms the blocking
+   * modal and exits PlayerScreen.
+   */
+  resetConcurrentBlock(): void {
+    if (!this.snapshot.isBlockedByConcurrentLimit) return;
+    this.updateSnapshot({
+      state: 'IDLE',
+      isBlockedByConcurrentLimit: false,
+      errorMessage: null,
     });
   }
 

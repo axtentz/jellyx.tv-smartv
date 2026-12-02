@@ -1,13 +1,21 @@
 import { For, Show, createSignal, type Component } from 'solid-js';
 import { ACCENT_PALETTES, type AccentColorId } from '@jellyx/core';
-import type { SetupRepository } from '@jellyx/jellyfin';
+import type {
+  JellyfinClient,
+  SessionEventManager,
+  SetupRepository,
+} from '@jellyx/jellyfin';
 import type { UiUpdaterService } from '../serviceContracts';
+import { performManualLogout } from '../state/appSessionActions';
 import { useAppStore } from '../state/appStore';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
 
 export interface SettingsScreenProps {
   readonly setup: SetupRepository;
+  readonly jellyfin?: JellyfinClient;
+  readonly session?: SessionEventManager;
   readonly updater?: UiUpdaterService;
+  readonly onLogout?: () => void | Promise<void>;
 }
 
 const ACCENT_LIST = Object.values(ACCENT_PALETTES);
@@ -85,11 +93,13 @@ export const SettingsScreen: Component<SettingsScreenProps> = (props) => {
     id: 'settings-logout',
     group: 'settings-actions',
     onSelect: async () => {
-      const current = await props.setup.getCurrentServer().catch(() => null);
-      if (current) {
-        await props.setup.removeServer(current.serverId).catch(() => undefined);
-      }
-      store.clearSession();
+      await performManualLogout({
+        setup: props.setup,
+        jellyfin: props.jellyfin,
+        session: props.session,
+        store,
+        onLogout: props.onLogout,
+      });
     },
   });
 

@@ -352,4 +352,26 @@ describe("JellyfinClient", () => {
 
     await expect(client.getViews()).rejects.toBeInstanceOf(JellyfinHttpError);
   });
+
+  it("invokes unauthorizedHandler on HTTP 401 and clears userId on setAuth(undefined)", async () => {
+    const onUnauthorized = vi.fn();
+    const client = new JellyfinClient({
+      baseUrl: "https://media.jellyx.test",
+      accessToken: "tok-expired",
+      userId: "usr-1",
+      deviceName: "TV",
+      deviceId: "d1",
+      fetchFn: async () => new Response("Expired", { status: 401, statusText: "Unauthorized" }),
+    });
+    client.setUnauthorizedHandler(onUnauthorized);
+
+    await expect(client.getViews()).rejects.toBeInstanceOf(JellyfinHttpError);
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(onUnauthorized.mock.calls[0]?.[0]).toBeInstanceOf(JellyfinHttpError);
+    expect(onUnauthorized.mock.calls[0]?.[0]?.status).toBe(401);
+
+    client.setAuth(undefined);
+    expect(client.getAccessToken()).toBeUndefined();
+    expect(client.getUserId()).toBeUndefined();
+  });
 });

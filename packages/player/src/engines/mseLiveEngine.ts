@@ -189,7 +189,10 @@ export class MseLiveEngine implements PlayerEngineAdapter {
       return;
     }
 
+    const isAuthOrBlockHttp = err.httpStatus === 403 || err.httpStatus === 401;
+
     if (
+      !isAuthOrBlockHttp &&
       err.type === 'network' &&
       this.networkRecoveryAttempts < this.maxNetworkRetries &&
       this.driver
@@ -204,6 +207,7 @@ export class MseLiveEngine implements PlayerEngineAdapter {
     }
 
     if (
+      !isAuthOrBlockHttp &&
       err.type === 'media' &&
       this.mediaRecoveryAttempts < this.maxMediaRetries &&
       this.driver
@@ -227,7 +231,7 @@ export class MseLiveEngine implements PlayerEngineAdapter {
         `MSE_${err.type.toUpperCase()}_ERROR`,
         err.details || 'MSE Live TV playback error',
         err.type === 'network' ? 'network' : err.type === 'media' ? 'media' : 'unknown',
-        err.type === 'network' || err.type === 'media',
+        isAuthOrBlockHttp ? false : err.type === 'network' || err.type === 'media',
         err.httpStatus,
       ),
     });

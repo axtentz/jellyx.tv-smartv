@@ -90,10 +90,12 @@ export const PlayerScreen: Component<PlayerScreenProps> = (props) => {
       setSnapshot(next);
     });
 
-    void props.player.load({
-      ...props.request,
-      subtitleMode: props.request.subtitleMode ?? store.state.subtitleAssMode,
-    });
+    void props.player
+      .load({
+        ...props.request,
+        subtitleMode: props.request.subtitleMode ?? store.state.subtitleAssMode,
+      })
+      .catch(() => undefined);
 
     scheduleOsdHide();
 
@@ -250,14 +252,18 @@ export const PlayerScreen: Component<PlayerScreenProps> = (props) => {
     } catch {
       sourceUrl = props.jellyfin.getDirectStreamUrl(ch.id, ch.id);
     }
-    await props.player.load({
-      itemId: ch.id,
-      itemKind: 'TvChannel',
-      title: ch.displayName,
-      subtitle: ch.currentProgram?.name ?? 'En vivo',
-      sourceUrl,
-      isLiveTv: true,
-    });
+    try {
+      await props.player.load({
+        itemId: ch.id,
+        itemKind: 'TvChannel',
+        title: ch.displayName,
+        subtitle: ch.currentProgram?.name ?? 'En vivo',
+        sourceUrl,
+        isLiveTv: true,
+      });
+    } catch {
+      // Blocked or failed channel load is handled by PlayerController/App alert state
+    }
   };
 
   const openSyncPlay = async (): Promise<void> => {

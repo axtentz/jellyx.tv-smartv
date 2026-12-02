@@ -5,6 +5,7 @@ export * from './serviceContracts';
 export * from './spatial/spatialNav';
 export * from './spatial/useSpatialFocusable';
 export * from './state/appStore';
+export * from './state/appSessionActions';
 export * from './utils/uiHelpers';
 
 export { JellyxLoadingLogo, type JellyxLoadingLogoProps } from './components/JellyxLoadingLogo';

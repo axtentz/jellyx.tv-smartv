@@ -22,7 +22,9 @@ export interface SessionEventManagerConfig {
 
 export interface RawSocketMessage {
   MessageType?: string;
+  messageType?: string;
   Data?: Record<string, unknown>;
+  data?: Record<string, unknown>;
 }
 
 function defaultWebSocketFactory(): WebSocketFactory {
@@ -49,6 +51,9 @@ function toWebSocketBaseUrl(httpBaseUrl: string): string {
 function containsUnauthorizedToken(text: string): boolean {
   if (!text) return false;
   const lower = text.toLowerCase();
+  if (lower.includes("403") || lower.includes("forbidden")) {
+    return true;
+  }
   const tokens = constants.session.unauthorizedTokens;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
@@ -62,10 +67,16 @@ function containsUnauthorizedToken(text: string): boolean {
 function extractErrorMessage(err: unknown): string {
   if (typeof err === "string") return err;
   if (err && typeof err === "object") {
-    const rec = err as { message?: unknown; reason?: unknown; status?: unknown };
+    const rec = err as {
+      message?: unknown;
+      reason?: unknown;
+      status?: unknown;
+      statusCode?: unknown;
+    };
     if (typeof rec.message === "string") return rec.message;
     if (typeof rec.reason === "string") return rec.reason;
     if (typeof rec.status === "number") return String(rec.status);
+    if (typeof rec.statusCode === "number") return String(rec.statusCode);
   }
   return "";
 }
@@ -111,6 +122,7 @@ export class SessionEventManager {
   private listening = false;
   private suspended = false;
   private currentBackoffMs: number;
+  private onOpenHandler?: () => void;
 
   constructor(config: SessionEventManagerConfig) {
     this.baseUrl = config.baseUrl ?? "";
@@ -126,6 +138,10 @@ export class SessionEventManager {
   setCredentials(baseUrl: string, accessToken: string | undefined): void {
     this.baseUrl = baseUrl;
     this.accessToken = accessToken;
+  }
+
+  setOnOpenHandler(handler?: () => void): void {
+    this.onOpenHandler = handler;
   }
 
   onAlert(listener: (event: SessionAlert) => void): () => void {
@@ -213,28 +229,60 @@ export class SessionEventManager {
   }
 
   handleSocketMessage(message: RawSocketMessage): SessionAlert | null {
-    const messageType = message.MessageType;
-    const data = message.Data;
+    const rawType =
+      typeof message.MessageType === "string"
+        ? message.MessageType
+        : typeof message.messageType === "string"
+          ? message.messageType
+          : "";
+    const messageType = rawType.trim().toLowerCase();
+    const rawData =
+      message.Data && typeof message.Data === "object"
+        ? message.Data
+        : message.data && typeof message.data === "object"
+          ? message.data
+          : undefined;
+    const data = rawData;
 
-    if (messageType === "ForceKeepAlive" || messageType === "KeepAlive") {
-      if (messageType === "ForceKeepAlive") {
+    if (messageType === "forcekeepalive" || messageType === "keepalive") {
+      if (messageType === "forcekeepalive") {
         this.sendKeepAlive();
       }
       return null;
     }
 
-    if (messageType === "GeneralCommand" && data) {
-      const name = typeof data.Name === "string" ? data.Name : "";
-      if (name !== "DisplayMessage") {
+    if (messageType === "generalcommand" && data) {
+      const rawName =
+        typeof data.Name === "string"
+          ? data.Name
+          : typeof data.name === "string"
+            ? data.name
+            : "";
+      const nameLower = rawName.trim().toLowerCase();
+      if (nameLower !== "displaymessage" && nameLower !== "display_message") {
         return null;
       }
-      const args = (data.Arguments && typeof data.Arguments === "object"
-        ? data.Arguments
-        : {}) as Record<string, unknown>;
-      const rawHeader = typeof args.Header === "string" ? args.Header.trim() : "";
+      const rawArgs =
+        data.Arguments && typeof data.Arguments === "object"
+          ? data.Arguments
+          : data.arguments && typeof data.arguments === "object"
+            ? data.arguments
+            : {};
+      const args = rawArgs as Record<string, unknown>;
+      const rawHeader =
+        typeof args.Header === "string"
+          ? args.Header.trim()
+          : typeof args.header === "string"
+            ? args.header.trim()
+            : "";
       const header = rawHeader.length > 0 ? rawHeader : constants.session.defaultHeader;
-      const text = typeof args.Text === "string" ? args.Text : "";
-      const timeoutMs = parseTimeoutMs(args.TimeoutMs);
+      const text =
+        typeof args.Text === "string"
+          ? args.Text
+          : typeof args.text === "string"
+            ? args.text
+            : "";
+      const timeoutMs = parseTimeoutMs(args.TimeoutMs ?? args.timeoutMs);
       const isConcurrentStreamBlock = isConcurrentBlockText(header, text);
 
       const alert: SessionAlert = {
@@ -248,9 +296,14 @@ export class SessionEventManager {
       return alert;
     }
 
-    if (messageType === "Playstate" && data) {
-      const command = typeof data.Command === "string" ? data.Command : "";
-      if (command.toLowerCase() === "stop") {
+    if (messageType === "playstate" && data) {
+      const rawCmd =
+        typeof data.Command === "string"
+          ? data.Command
+          : typeof data.command === "string"
+            ? data.command
+            : "";
+      if (rawCmd.trim().toLowerCase() === "stop") {
         const alert: SessionAlert = { kind: "ForceStopPlayback" };
         this.emitAlert(alert);
         return alert;
@@ -258,14 +311,23 @@ export class SessionEventManager {
       return null;
     }
 
-    if (messageType === "SyncPlayCommand" && data) {
-      const command = typeof data.Command === "string" ? data.Command : "";
+    if (messageType === "syncplaycommand" && data) {
+      const command =
+        typeof data.Command === "string"
+          ? data.Command
+          : typeof data.command === "string"
+            ? data.command
+            : "";
       if (command) {
+        const rawTicks = data.PositionTicks ?? data.positionTicks;
         const positionTicks =
-          typeof data.PositionTicks === "number" && Number.isFinite(data.PositionTicks)
-            ? data.PositionTicks
-            : null;
-        const when = typeof data.When === "string" ? data.When : undefined;
+          typeof rawTicks === "number" && Number.isFinite(rawTicks) ? rawTicks : null;
+        const when =
+          typeof data.When === "string"
+            ? data.When
+            : typeof data.when === "string"
+              ? data.when
+              : undefined;
         this.emitSyncPlay({
           kind: "Command",
           command,
@@ -276,10 +338,20 @@ export class SessionEventManager {
       return null;
     }
 
-    if (messageType === "SyncPlayGroupUpdate" && data) {
-      const groupId = typeof data.GroupId === "string" ? data.GroupId : "";
+    if (messageType === "syncplaygroupupdate" && data) {
+      const groupId =
+        typeof data.GroupId === "string"
+          ? data.GroupId
+          : typeof data.groupId === "string"
+            ? data.groupId
+            : "";
       if (groupId) {
-        const updateType = typeof data.Type === "string" ? data.Type : undefined;
+        const updateType =
+          typeof data.Type === "string"
+            ? data.Type
+            : typeof data.type === "string"
+              ? data.type
+              : undefined;
         this.emitSyncPlay({
           kind: "GroupUpdated",
           groupId,
@@ -329,6 +401,11 @@ export class SessionEventManager {
       if (this.socket !== ws || !this.listening || this.suspended) return;
       this.currentBackoffMs = this.initialBackoffMs;
       this.startKeepAlive();
+      try {
+        this.onOpenHandler?.();
+      } catch {
+        // Ignore handler errors so socket lifecycle stays intact.
+      }
     };
 
     ws.onmessage = (event) => {
@@ -358,7 +435,7 @@ export class SessionEventManager {
 
       const reason = event && typeof event.reason === "string" ? event.reason : "";
       const code = event && typeof event.code === "number" ? event.code : 0;
-      if (code === 4001 || code === 1008 || containsUnauthorizedToken(reason)) {
+      if (code === 4001 || code === 4003 || code === 1008 || containsUnauthorizedToken(reason)) {
         this.handleUnauthorized();
         return;
       }

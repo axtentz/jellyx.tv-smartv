@@ -239,6 +239,16 @@ export async function bootstrapApp(
     deviceId,
   });
 
+  session.setOnOpenHandler(() => {
+    void jellyfin.postCapabilities().catch(() => {});
+  });
+
+  jellyfin.setUnauthorizedHandler((err) => {
+    session.emitSessionRevoked(
+      err.message || 'Tu sesión expiró o fue revocada.',
+    );
+  });
+
   const shellLoader = new ShellLoader({
     platformId: platform.id,
     currentVersionName: APP_VERSION_NAME,
@@ -272,6 +282,7 @@ export async function bootstrapApp(
         currentServer.user.accessToken,
       );
       session.start();
+      void jellyfin.postCapabilities().catch(() => {});
       if (!options.initialRouteOverride) {
         initialRoute = { name: 'home' };
       }

@@ -124,4 +124,47 @@ describe("SetupRepository", () => {
     expect(servers[0]?.serverId).toBe("real-server-uuid-999");
     expect(await repo.getCurrentServerId()).toBe("real-server-uuid-999");
   });
+
+  it("clearUserCredentials() purges persisted user token while preserving server record", async () => {
+    const fetchMock: HttpFetchFn = async (url) => {
+      if (url.endsWith("/System/Info/Public")) {
+        return jsonResponse({ Id: "srv-keep", ServerName: "Jellyx Server" });
+      }
+      if (url.endsWith("/Users/AuthenticateByName")) {
+        return jsonResponse({
+          AccessToken: "tok-secret",
+          ServerId: "srv-keep",
+          User: { Id: "usr-1", Name: "Axel" },
+        });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new JellyfinClient({
+      deviceName: "TV",
+      deviceId: "d1",
+      fetchFn: fetchMock,
+    });
+    const store = new MemoryKeyValueStore();
+    const repo = new SetupRepository(client, store);
+
+    await repo.addServer("https://srv.jellyx.test");
+    await repo.login("Axel", "pass");
+    expect((await repo.getCurrentServer())?.user?.accessToken).toBe("tok-secret");
+    expect(client.getAccessToken()).toBe("tok-secret");
+
+    await repo.clearUserCredentials();
+
+    const after = await repo.getCurrentServer();
+    expect(after).toEqual({
+      serverId: "srv-keep",
+      name: "Jellyx Server",
+      addresses: ["https://srv.jellyx.test"],
+      activeAddress: "https://srv.jellyx.test",
+      isOfflinePlaceholder: false,
+    });
+    expect(after?.user).toBeUndefined();
+    expect(client.getAccessToken()).toBeUndefined();
+    expect(client.getUserId()).toBeUndefined();
+  });
 });

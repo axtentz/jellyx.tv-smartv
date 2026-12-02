@@ -256,4 +256,62 @@ describe("SessionEventManager", () => {
 
     manager.stop();
   });
+
+  it("invokes setOnOpenHandler on initial connect and reconnect, parses case-insensitive payloads, and handles 403/Forbidden", async () => {
+    vi.useFakeTimers();
+    const sockets: MockWebSocket[] = [];
+    const onOpen = vi.fn();
+    const alerts: SessionAlert[] = [];
+
+    const manager = new SessionEventManager({
+      baseUrl: "https://tv.jellyx.test",
+      accessToken: "tok",
+      deviceId: "d1",
+      webSocketFactory: (url) => {
+        const ws = new MockWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    manager.setOnOpenHandler(onOpen);
+    manager.onAlert((a) => alerts.push(a));
+
+    manager.start();
+    sockets[0]!.triggerOpen();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // Reconnect re-invokes onOpen
+    sockets[0]!.triggerClose(1006, "Dropped");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets.length).toBe(2);
+    sockets[1]!.triggerOpen();
+    expect(onOpen).toHaveBeenCalledTimes(2);
+
+    // Case-insensitive DisplayMessage & Playstate Stop
+    const dm = manager.handleSocketMessage({
+      messageType: "generalcommand",
+      data: {
+        name: "display_message",
+        arguments: { header: "Aviso", text: "Exceso de pantallas", timeoutMs: "5000" },
+      },
+    });
+    expect(dm).toEqual({
+      kind: "DisplayMessage",
+      header: "Aviso",
+      text: "Exceso de pantallas",
+      timeoutMs: 5000,
+      isConcurrentStreamBlock: true,
+    });
+
+    const stopEvt = manager.handleSocketMessage({
+      messageType: "playstate",
+      data: { command: "STOP" },
+    });
+    expect(stopEvt).toEqual({ kind: "ForceStopPlayback" });
+
+    // 403 / Forbidden triggers SessionRevoked and stops reconnecting
+    sockets[1]!.triggerClose(4003, "403 Forbidden");
+    expect(alerts[alerts.length - 1]).toMatchObject({ kind: "SessionRevoked" });
+    expect(manager.isListening()).toBe(false);
+  });
 });

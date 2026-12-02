@@ -156,6 +156,32 @@ export class SetupRepository {
   }
 
   /**
+   * Clears persisted user credentials from the target/current server while preserving
+   * the server record and its configured addresses.
+   */
+  async clearUserCredentials(serverId?: string): Promise<void> {
+    const targetId = serverId ?? (await this.getCurrentServerId());
+    if (!targetId) {
+      this.client.setAuth(undefined);
+      return;
+    }
+    const servers = await this.getServers();
+    let changed = false;
+    const updated = servers.map((srv) => {
+      if (srv.serverId !== targetId || !srv.user) {
+        return srv;
+      }
+      changed = true;
+      const { user: _removed, ...rest } = srv;
+      return rest;
+    });
+    if (changed) {
+      await this.saveServers(updated);
+    }
+    this.client.setAuth(undefined);
+  }
+
+  /**
    * Auto-seeds the pre-configured primary & fallback server URLs once.
    * Performs automatic failover from primary -> fallback; if both fail,
    * stores a deterministic `offline-...` placeholder server record.

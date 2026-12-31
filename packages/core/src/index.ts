@@ -14,3 +14,4 @@ export * from './playlistManager';
 export * from './appUpdateParser';
 export * from './setupFailoverPolicy';
 export * from './themeTokens';
+export * from './debugTelemetry';

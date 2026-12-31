@@ -1,9 +1,9 @@
+import { createDeterministicOfflineServerId } from "@jellyx/core";
 import { describe, expect, it } from "vitest";
 import { JellyfinClient } from "../jellyfinClient";
 import {
   MemoryKeyValueStore,
   SetupRepository,
-  buildDeterministicOfflineServerId,
 } from "../setupRepository";
 import type { HttpFetchFn } from "../types";
 
@@ -55,7 +55,7 @@ describe("SetupRepository", () => {
     expect(await repo.seedDefaultServer()).toBe(false);
   });
 
-  it("creates deterministic offline-... placeholder when all seeded URLs fail and reconciles serverId on login", async () => {
+  it("creates deterministic UUIDv3 placeholder via @jellyx/core when all seeded URLs fail and reconciles serverId on login", async () => {
     let serverOnline = false;
 
     const fetchMock: HttpFetchFn = async (url) => {
@@ -90,9 +90,11 @@ describe("SetupRepository", () => {
     const seeded = await repo.seedDefaultServer();
     expect(seeded).toBe(true);
 
-    const expectedPlaceholderId = buildDeterministicOfflineServerId("https://primary.jellyx.test");
-    expect(expectedPlaceholderId).toMatch(/^offline-[0-9a-f]{16}$/);
-    expect(buildDeterministicOfflineServerId("https://primary.jellyx.test/")).toBe(
+    const expectedPlaceholderId = createDeterministicOfflineServerId("https://primary.jellyx.test");
+    expect(expectedPlaceholderId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-3[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(createDeterministicOfflineServerId("https://primary.jellyx.test/")).toBe(
       expectedPlaceholderId
     );
 
@@ -125,7 +127,7 @@ describe("SetupRepository", () => {
     expect(await repo.getCurrentServerId()).toBe("real-server-uuid-999");
   });
 
-  it("clearUserCredentials() purges persisted user token while preserving server record", async () => {
+  it("clearUserCredentials() purges persisted user token while preserving server record and failover addresses", async () => {
     const fetchMock: HttpFetchFn = async (url) => {
       if (url.endsWith("/System/Info/Public")) {
         return jsonResponse({ Id: "srv-keep", ServerName: "Jellyx Server" });
@@ -148,7 +150,7 @@ describe("SetupRepository", () => {
     const store = new MemoryKeyValueStore();
     const repo = new SetupRepository(client, store);
 
-    await repo.addServer("https://srv.jellyx.test");
+    await repo.addServer(["https://srv.jellyx.test", "http://192.168.1.50:8096"]);
     await repo.login("Axel", "pass");
     expect((await repo.getCurrentServer())?.user?.accessToken).toBe("tok-secret");
     expect(client.getAccessToken()).toBe("tok-secret");
@@ -159,12 +161,13 @@ describe("SetupRepository", () => {
     expect(after).toEqual({
       serverId: "srv-keep",
       name: "Jellyx Server",
-      addresses: ["https://srv.jellyx.test"],
+      addresses: ["https://srv.jellyx.test", "http://192.168.1.50:8096"],
       activeAddress: "https://srv.jellyx.test",
       isOfflinePlaceholder: false,
     });
     expect(after?.user).toBeUndefined();
     expect(client.getAccessToken()).toBeUndefined();
     expect(client.getUserId()).toBeUndefined();
+    expect(client.getBaseUrl()).toBe("https://srv.jellyx.test");
   });
 });

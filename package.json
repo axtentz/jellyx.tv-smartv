@@ -1,6 +1,6 @@
 {
   "name": "jellyx-smarttv",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -20,6 +20,8 @@
     "vite": "^6.2.0",
     "vite-plugin-solid": "^2.11.0",
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5"
   }
 }
-

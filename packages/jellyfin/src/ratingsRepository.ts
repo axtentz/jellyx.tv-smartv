@@ -196,17 +196,28 @@ export class RatingsRepository {
     let rtAudiencePercentage = native.rtAudiencePercentage;
     let tmdbPercentage = native.tmdbPercentage;
 
+    let proxySucceeded = false;
     if (hasProxy) {
       const proxied = await this.fetchProxyRatings(imdbId, tmdbId, isSeries);
       if (proxied) {
-        if (proxied.imdbRating !== null) imdbRating = proxied.imdbRating;
-        if (proxied.rtCriticPercentage !== null) rtCriticPercentage = proxied.rtCriticPercentage;
-        if (proxied.rtAudiencePercentage !== null) {
-          rtAudiencePercentage = proxied.rtAudiencePercentage;
+        const hasAnyProxyRating =
+          proxied.imdbRating !== null ||
+          proxied.rtCriticPercentage !== null ||
+          proxied.rtAudiencePercentage !== null ||
+          proxied.tmdbPercentage !== null;
+        if (hasAnyProxyRating) {
+          proxySucceeded = true;
+          if (proxied.imdbRating !== null) imdbRating = proxied.imdbRating;
+          if (proxied.rtCriticPercentage !== null) rtCriticPercentage = proxied.rtCriticPercentage;
+          if (proxied.rtAudiencePercentage !== null) {
+            rtAudiencePercentage = proxied.rtAudiencePercentage;
+          }
+          if (proxied.tmdbPercentage !== null) tmdbPercentage = proxied.tmdbPercentage;
         }
-        if (proxied.tmdbPercentage !== null) tmdbPercentage = proxied.tmdbPercentage;
       }
-    } else {
+    }
+
+    if (!proxySucceeded && hasDirectKeys) {
       if (this.omdbApiKey && imdbId) {
         const omdb = await this.fetchOmdbRatings(imdbId);
         if (omdb) {

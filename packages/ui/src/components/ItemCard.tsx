@@ -1,9 +1,11 @@
-import { Show, type Component } from 'solid-js';
+import { Show, createEffect, createSignal, type Component } from 'solid-js';
 import type { PerformanceBudget } from '@jellyx/core';
 import type { BaseItemDto, JellyfinClient, RatingSummary } from '@jellyx/jellyfin';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
 import type { NavRect, SpatialNavigationEngine } from '../spatial/spatialNav';
+import { mergeCardRatings } from '../utils/ratingsEnricher';
 import { buildPosterUrl, computeWatchedProgress } from '../utils/uiHelpers';
+import { IconCheck } from './JellyxIcons';
 import { RatingsRow } from './RatingsRow';
 
 export interface ItemCardProps {
@@ -42,6 +44,12 @@ export const ItemCard: Component<ItemCardProps> = (props) => {
       props.landscape ? 'Thumb' : 'Primary',
     );
 
+  const [imgFailed, setImgFailed] = createSignal(false);
+  createEffect(() => {
+    posterUrl();
+    setImgFailed(false);
+  });
+
   const progress = () => computeWatchedProgress(props.item);
   const isPlayed = () => Boolean(props.item.UserData?.Played);
 
@@ -58,19 +66,8 @@ export const ItemCard: Component<ItemCardProps> = (props) => {
     return props.item.Type === 'Series' ? 'Serie' : 'Película';
   };
 
-  const nativeRatings = (): Partial<RatingSummary> => {
-    if (props.ratings) return props.ratings;
-    return {
-      imdbRating: props.item.CommunityRating ?? null,
-      rtCriticPercentage: props.item.CriticRating ?? null,
-      rtCriticStatus:
-        typeof props.item.CriticRating === 'number'
-          ? props.item.CriticRating >= 60
-            ? 'FRESH'
-            : 'ROTTEN'
-          : null,
-    };
-  };
+  const effectiveRatings = (): Partial<RatingSummary> =>
+    mergeCardRatings(props.item, props.ratings);
 
   return (
     <div
@@ -86,7 +83,7 @@ export const ItemCard: Component<ItemCardProps> = (props) => {
     >
       <div class="jx-card-poster-wrap">
         <Show
-          when={posterUrl()}
+          when={!imgFailed() ? posterUrl() : null}
           fallback={<div class="jx-card-placeholder">{props.item.Name}</div>}
         >
           {(url) => (
@@ -96,15 +93,18 @@ export const ItemCard: Component<ItemCardProps> = (props) => {
               alt={props.item.Name}
               loading="lazy"
               decoding="async"
+              onError={() => setImgFailed(true)}
             />
           )}
         </Show>
 
         <Show when={isPlayed()}>
           <div class="jx-card-watched" title="Visto">
-            ✓
+            <IconCheck size={14} />
           </div>
         </Show>
+
+        <RatingsRow ratings={effectiveRatings()} compact variant="overlay" />
 
         <Show when={progress() > 0 && !isPlayed()}>
           <div class="jx-card-progress-track">
@@ -119,7 +119,6 @@ export const ItemCard: Component<ItemCardProps> = (props) => {
       <div class="jx-card-body">
         <div class="jx-card-title">{props.item.Name}</div>
         <div class="jx-card-subtitle">{subtitleText()}</div>
-        <RatingsRow ratings={nativeRatings()} compact />
       </div>
     </div>
   );

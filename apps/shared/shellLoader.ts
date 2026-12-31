@@ -10,7 +10,7 @@ import type { KeyValueStore, TvPlatformId } from '@jellyx/platform';
 import type { UiUpdaterService } from '@jellyx/ui';
 
 export const SHELL_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-export const DEFAULT_UPDATE_REPO = 'kevinaxelerazo/jellyx.tv';
+export const DEFAULT_UPDATE_REPO = 'axtentz/jellyx.tv-smartv';
 
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -218,6 +218,7 @@ export interface ShellInstallResult {
     | 'installed'
     | 'disabled'
     | 'missing-url'
+    | 'manual-install-required'
     | 'download-failed'
     | 'empty-payload'
     | 'sha256-mismatch'
@@ -264,6 +265,37 @@ function decodeUtf8(bytes: Uint8Array): string {
     out += String.fromCharCode(bytes[i] ?? 0);
   }
   return out;
+}
+
+function isBinaryPackageUrl(url: string): boolean {
+  const clean = url.trim().split('?')[0]?.split('#')[0]?.toLowerCase() ?? '';
+  return (
+    clean.endsWith('.wgt') ||
+    clean.endsWith('.ipk') ||
+    clean.endsWith('.apk') ||
+    clean.endsWith('.zip')
+  );
+}
+
+/**
+ * Returns `true` when `info` points to a native TV package (`.wgt`/`.ipk`/`.apk`)
+ * rather than an auto-installable UTF-8 JS shell bundle.
+ */
+export function isBinaryPackageUpdate(info: AppUpdateInfo): boolean {
+  const bundleUrl = (info.bundleUrl ?? '').trim();
+  if (bundleUrl.length > 0 && !isBinaryPackageUrl(bundleUrl)) {
+    return false;
+  }
+  const packageUrl = (info.packageUrl ?? '').trim();
+  const downloadUrl = (info.downloadUrl ?? '').trim();
+  const apkUrl = (info.apkUrl ?? '').trim();
+  return (
+    isBinaryPackageUrl(bundleUrl) ||
+    isBinaryPackageUrl(packageUrl) ||
+    isBinaryPackageUrl(downloadUrl) ||
+    isBinaryPackageUrl(apkUrl) ||
+    (bundleUrl.length === 0 && packageUrl.length > 0)
+  );
 }
 
 async function readResponseBytes(response: Response): Promise<Uint8Array> {
@@ -358,13 +390,16 @@ export class ShellLoader {
     if (!force) {
       const cached = await this.store.get<ShellCheckCacheRecord>(this.lastCheckKey);
       if (cached && now - cached.checkedAtMs < this.checkIntervalMs) {
+        const active = await this.getActiveBundle();
+        const baselineName = active ? active.versionName : this.currentVersionName;
+        const baselineCode = active ? active.versionCode : this.currentVersionCode;
         if (
           cached.pendingUpdate &&
           isUpdateNewer(
             cached.pendingUpdate.versionCode,
             cached.pendingUpdate.versionName,
-            this.currentVersionCode,
-            this.currentVersionName,
+            baselineCode,
+            baselineName,
           )
         ) {
           return cached.pendingUpdate;
@@ -467,6 +502,10 @@ export class ShellLoader {
   async installUpdate(info: AppUpdateInfo): Promise<ShellInstallResult> {
     if (!this.remoteBundleEnabled) {
       return { ok: false, rolledBack: false, reason: 'disabled' };
+    }
+
+    if (isBinaryPackageUpdate(info)) {
+      return { ok: false, rolledBack: false, reason: 'manual-install-required' };
     }
 
     const targetUrl = (info.bundleUrl ?? info.downloadUrl ?? '').trim();
@@ -582,10 +621,14 @@ export class ShellLoader {
     return {
       currentVersionName: this.currentVersionName,
       currentVersionCode: this.currentVersionCode,
-      checkForUpdate: () => this.checkForUpdate(),
+      checkForUpdate: (opts?: { force?: boolean }) => this.checkForUpdate(opts),
       installUpdate: async (info: AppUpdateInfo) => {
         const result = await this.installUpdate(info);
-        if (!result.ok && result.reason !== 'disabled') {
+        if (
+          !result.ok &&
+          result.reason !== 'disabled' &&
+          result.reason !== 'manual-install-required'
+        ) {
           throw new Error(`OTA install failed: ${result.reason}`);
         }
       },

@@ -5,7 +5,7 @@
  * directly to `PlayerController` without requiring runtime coupling.
  */
 
-export type PlayerEngineKind = 'AVPLAY_TIZEN' | 'MSE_LIVE_TV' | 'NATIVE_VIDEO';
+export type PlayerEngineKind = 'AVPLAY_TIZEN' | 'MSE_LIVE_TV' | 'NATIVE_VIDEO' | 'LIBMPV_DESKTOP';
 
 export type PlayerLifecycleState =
   | 'IDLE'
@@ -66,6 +66,8 @@ export interface PlaybackRequest {
   readonly durationMs?: number;
   readonly audioTrackIndex?: number | null;
   readonly subtitleTrackIndex?: number | null;
+  readonly preferredAudioLanguage?: string | null;
+  readonly preferredSubtitleLanguage?: string | null;
   readonly preferredEngine?: PlayerEngineKind | null;
   readonly subtitleMode?: SubtitleRenderPreference;
   readonly seriesId?: string | null;
@@ -89,6 +91,9 @@ export interface PlayerTelemetry {
   readonly codecVideo: string | null;
   readonly codecAudio: string | null;
   readonly resolution: string | null;
+  readonly fps?: number | null;
+  readonly audioChannels?: number | null;
+  readonly container?: string | null;
   readonly videoBitrateBps: number | null;
   readonly audioBitrateBps: number | null;
   readonly bandwidthEstimateBps: number | null;
@@ -120,6 +125,11 @@ export interface PlayerControllerSnapshot {
   readonly subtitleTracks: readonly PlaybackTrack[];
   readonly activeSubtitleCue: PlayerSubtitleCue | null;
   readonly activeSegment: PlaybackSegmentMarker | null;
+  readonly liveChannelEpg?: {
+    readonly currentTitle?: string;
+    readonly nextTitle?: string;
+    readonly remainingMin?: number;
+  } | null;
   readonly telemetry: PlayerTelemetry;
   readonly errorMessage: string | null;
   readonly isBlockedByConcurrentLimit?: boolean;
@@ -141,8 +151,19 @@ export interface PlayerController {
   selectSubtitleTrack(index: number | null): Promise<void> | void;
   setMuted?(muted: boolean): void;
   setVolume?(volume: number): void;
+  setPlaybackRate?(rate: number): void;
+  setZoomMode?(mode: 'contain' | 'fill' | 'zoom219'): Promise<void> | void;
+  toggleFullscreen?(): Promise<void> | void;
   setSubtitleRenderPreference?(mode: SubtitleRenderPreference): void;
+  skipActiveSegment?(): Promise<void> | void;
+  suspend?(): Promise<void> | void;
   forceStop?(reason?: string): Promise<void> | void;
   resetConcurrentBlock?(): void;
+  setOsdLayout?(mode: 'hidden' | 'docked' | 'collapsed', controlsHeight?: number): void;
+  onSurfaceActivity?(listener: () => void): () => void;
+  setFloatingMiniPlayer?(enabled: boolean): Promise<boolean> | void;
+  isFloatingMiniPlayer?(): boolean;
+  onFloatingMiniPlayerChange?(listener: (active: boolean) => void): () => void;
+  startWindowDrag?(): void;
   dispose(): Promise<void> | void;
 }

@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main, master]
 
+permissions:
+  contents: read
+
 jobs:
   verify-and-package:
     runs-on: ubuntu-latest
@@ -30,6 +33,25 @@ jobs:
       - name: Run Vitest suite
         run: npm test
 
+      - name: Verify zero emojis in packages/ui/src
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF]")
+          bad = []
+          for root, _, files in os.walk("packages/ui/src"):
+              for fn in files:
+                  if fn.endswith((".ts", ".tsx", ".css")):
+                      p = os.path.join(root, fn)
+                      text = open(p, encoding="utf-8").read()
+                      if emoji_re.search(text):
+                          bad.append(p)
+          if bad:
+              print("Emojis found in:", bad, file=sys.stderr)
+              sys.exit(1)
+          print("OK: 0 emojis in packages/ui/src")
+          PY
+
       - name: Build Smart TV & browser apps
         env:
           VITE_REMOTE_BUNDLE: 'false'
@@ -41,12 +63,13 @@ jobs:
       - name: Package LG webOS (.ipk / stage) & verify gzip budget
         run: node tools/package-webos.mjs
 
-      - name: Upload Smart TV release artifacts
+      - name: Upload Smart TV artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: jellyx-smarttv-v0.1.7
+          name: jellyx-smartv-artifacts
           path: |
-            apps/tizen/release/jellyx-tizen-v0.1.7.wgt
-            apps/tizen/release/jellyx-tizen-v0.1.7.wgt.sha256
+            apps/tizen/release/*.wgt
+            apps/tizen/release/*.wgt.sha256
             apps/webos/release/
+            apps/web-tv/dist/
           if-no-files-found: error

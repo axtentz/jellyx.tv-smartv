@@ -139,4 +139,74 @@ describe("RatingsRepository", () => {
       rtAudiencePercentage: 90,
     });
   });
+
+  it("falls back to direct API keys when ratingsProxyUrl fails or returns null", async () => {
+    let proxyMode: "error" | "null" = "error";
+    const requestedUrls: string[] = [];
+
+    const fetchMock: HttpFetchFn = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes("oci-proxy.jellyx.test")) {
+        if (proxyMode === "error") {
+          return new Response("Internal Server Error", { status: 500 });
+        }
+        return jsonResponse(null, 200);
+      }
+      if (url.includes("omdbapi.com")) {
+        return jsonResponse({
+          Response: "True",
+          imdbRating: "8.2",
+          Ratings: [{ Source: "Rotten Tomatoes", Value: "91%" }],
+        });
+      }
+      if (url.includes("mdblist.com")) {
+        return jsonResponse({
+          ratings: [{ source: "tomatoesaudience", value: 85 }],
+        });
+      }
+      if (url.includes("api.themoviedb.org/3/movie/603")) {
+        return jsonResponse({ vote_average: 8.7 });
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const repo = new RatingsRepository({
+      store: new MemoryKeyValueStore(),
+      ratingsProxyUrl: "https://oci-proxy.jellyx.test/ratings",
+      omdbApiKey: "omdb-k",
+      mdblistApiKey: "mdb-k",
+      tmdbApiKey: "tmdb-k",
+      fetchFn: fetchMock,
+    });
+
+    // Case 1: proxy HTTP 500 -> falls back to direct APIs
+    const fromErrorFallback = await repo.getEnrichedRatings({
+      itemId: "mov-fallback-err",
+      providerIds: { Imdb: "tt0133093", Tmdb: "603" },
+    });
+    expect(fromErrorFallback).toEqual({
+      imdbRating: 8.2,
+      tmdbPercentage: 87,
+      rtCriticPercentage: 91,
+      rtCriticStatus: "FRESH",
+      rtAudiencePercentage: 85,
+    });
+    expect(requestedUrls.some((u) => u.includes("omdbapi.com"))).toBe(true);
+
+    // Case 2: proxy returns JSON null -> falls back to direct APIs
+    requestedUrls.length = 0;
+    proxyMode = "null";
+    const fromNullFallback = await repo.getEnrichedRatings({
+      itemId: "mov-fallback-null",
+      providerIds: { Imdb: "tt0133093", Tmdb: "603" },
+    });
+    expect(fromNullFallback).toEqual({
+      imdbRating: 8.2,
+      tmdbPercentage: 87,
+      rtCriticPercentage: 91,
+      rtCriticStatus: "FRESH",
+      rtAudiencePercentage: 85,
+    });
+    expect(requestedUrls.some((u) => u.includes("omdbapi.com"))).toBe(true);
+  });
 });

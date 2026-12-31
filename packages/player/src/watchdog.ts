@@ -2,6 +2,9 @@ import { WATCHDOG_CONSTANTS } from '@jellyx/core';
 
 export const STALL_BUFFER_THRESHOLD_MS = 500;
 
+export const LIVE_RECONNECT_BACKOFF_MS = [1000, 2500, 5000] as const;
+export const MAX_LIVE_RECONNECT_ATTEMPTS = LIVE_RECONNECT_BACKOFF_MS.length;
+
 export type WatchdogTimeoutKind = 'STALL' | 'SLOW_FILL';
 
 export type WatchdogTimeoutReason =

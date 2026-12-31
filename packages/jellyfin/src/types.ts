@@ -241,6 +241,9 @@ export interface BaseItemDto {
   BackdropImageTags?: string[];
   ParentBackdropImageTags?: string[];
   ParentBackdropItemId?: string;
+  SeriesPrimaryImageTag?: string;
+  ParentThumbItemId?: string;
+  ParentThumbImageTag?: string;
   SeriesId?: string;
   SeriesName?: string;
   SeasonId?: string;
@@ -271,6 +274,13 @@ export interface ItemsQueryResult<T> {
   Items: T[];
   TotalRecordCount?: number;
   StartIndex?: number;
+}
+
+export interface QueryFiltersDto {
+  Genres?: string[];
+  Tags?: string[];
+  OfficialRatings?: string[];
+  Years?: number[];
 }
 
 export interface DirectPlayProfileDto {

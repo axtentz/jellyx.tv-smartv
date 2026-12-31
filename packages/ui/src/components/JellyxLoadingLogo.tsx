@@ -1,4 +1,5 @@
 import type { Component } from 'solid-js';
+import { JellyxLogoMark } from './JellyxLogoMark';
 
 export interface JellyxLoadingLogoProps {
   readonly size?: number;
@@ -6,7 +7,7 @@ export interface JellyxLoadingLogoProps {
 }
 
 /**
- * Unified GPU-accelerated rotating Jellyx SVG spinner (`translate3d` + `rotate3d`).
+ * Unified GPU-accelerated rotating translucent JellyX antenna spinner.
  */
 export const JellyxLoadingLogo: Component<JellyxLoadingLogoProps> = (props) => {
   const size = () => props.size ?? 44;
@@ -21,28 +22,11 @@ export const JellyxLoadingLogo: Component<JellyxLoadingLogoProps> = (props) => {
       role="status"
       aria-label={props.label ?? 'Cargando'}
     >
-      <svg
-        class="jx-spinner"
-        width={size()}
-        height={size()}
-        viewBox="0 0 64 64"
-        fill="none"
-      >
-        <circle
-          cx="32"
-          cy="32"
-          r="26"
-          stroke="var(--jx-outline-variant)"
-          stroke-width="5"
-        />
-        <path
-          d="M32 6 A26 26 0 0 1 58 32"
-          stroke="var(--jx-primary)"
-          stroke-width="5"
-          stroke-linecap="round"
-        />
-        <polygon points="26,22 44,32 26,42" fill="var(--jx-primary)" />
-      </svg>
+      <JellyxLogoMark
+        size={size()}
+        class="jx-spinner-antenna"
+        style={{ opacity: '0.72' }}
+      />
       {props.label ? (
         <span
           style={{

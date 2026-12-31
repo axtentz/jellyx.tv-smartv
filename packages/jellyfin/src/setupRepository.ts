@@ -1,3 +1,4 @@
+import { createDeterministicOfflineServerId } from "@jellyx/core";
 import constants from "../../../spec/constants.json";
 import { JellyfinClient } from "./jellyfinClient";
 import type {
@@ -55,24 +56,7 @@ function mergeAddresses(existing: string[], additions: string[]): string[] {
   return uniqueUrls([...existing, ...additions]);
 }
 
-/**
- * Computes a deterministic offline placeholder serverId (`offline-...`) from the primary URL.
- */
-export function buildDeterministicOfflineServerId(primaryUrl: string): string {
-  const input = `jellyx-seed:${normalizeUrl(primaryUrl)}`;
-  let h1 = 0x811c9dc5;
-  let h2 = 0x01000193;
-  for (let i = 0; i < input.length; i += 1) {
-    const code = input.charCodeAt(i);
-    h1 ^= code;
-    h1 = Math.imul(h1, 0x01000193);
-    h2 ^= code + i;
-    h2 = Math.imul(h2, 0x85ebca6b);
-  }
-  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
-  const part2 = (h2 >>> 0).toString(16).padStart(8, "0");
-  return `offline-${part1}${part2}`;
-}
+export { createDeterministicOfflineServerId as buildDeterministicOfflineServerId };
 
 export class SetupRepository {
   private readonly client: JellyfinClient;
@@ -184,7 +168,7 @@ export class SetupRepository {
   /**
    * Auto-seeds the pre-configured primary & fallback server URLs once.
    * Performs automatic failover from primary -> fallback; if both fail,
-   * stores a deterministic `offline-...` placeholder server record.
+   * stores a deterministic RFC 4122 UUIDv3 placeholder server record.
    */
   async seedDefaultServer(): Promise<boolean> {
     if (this.seedingPromise) {
@@ -248,7 +232,7 @@ export class SetupRepository {
           isOfflinePlaceholder: false,
         }
       : {
-          serverId: buildDeterministicOfflineServerId(primaryUrl),
+          serverId: createDeterministicOfflineServerId(primaryUrl),
           name: defaultName,
           addresses: urls,
           activeAddress: primaryUrl,

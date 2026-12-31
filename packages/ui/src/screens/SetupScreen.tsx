@@ -1,6 +1,8 @@
 import { Show, createSignal, onCleanup, onMount, type Component } from 'solid-js';
-import type { JellyfinClient, SetupRepository } from '@jellyx/jellyfin';
+import { JellyfinHttpError, type JellyfinClient, type SetupRepository } from '@jellyx/jellyfin';
 import { JellyxLoadingLogo } from '../components/JellyxLoadingLogo';
+import { IconRotateCcw } from '../components/JellyxIcons';
+import { JellyxWelcomeBanner } from '../components/JellyxWelcomeBanner';
 import { useAppStore } from '../state/appStore';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
 import { defaultSpatialNav } from '../spatial/spatialNav';
@@ -27,22 +29,33 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
   const [qcCode, setQcCode] = createSignal<string | null>(null);
   const [qcSecret, setQcSecret] = createSignal<string | null>(null);
 
+  const QUICK_CONNECT_POLL_INTERVAL_MS = 6000;
+  const MAX_CONSECUTIVE_QC_NETWORK_ERRORS = 3;
+
   let serverInputEl: HTMLInputElement | undefined;
   let userInputEl: HTMLInputElement | undefined;
   let passInputEl: HTMLInputElement | undefined;
-  let qcPollTimer: ReturnType<typeof setInterval> | null = null;
+  let qcPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let qcPollGeneration = 0;
+  let qcPollInFlight = false;
+  let qcConsecutiveNetworkErrors = 0;
 
   const stopQuickConnectPolling = (): void => {
+    qcPollGeneration += 1;
     if (qcPollTimer !== null) {
-      clearInterval(qcPollTimer);
+      clearTimeout(qcPollTimer);
       qcPollTimer = null;
     }
+    qcPollInFlight = false;
+    qcConsecutiveNetworkErrors = 0;
   };
 
   const startQuickConnect = async (): Promise<void> => {
     stopQuickConnectPolling();
+    const generation = qcPollGeneration;
     try {
       const enabled = await props.jellyfin.isQuickConnectEnabled();
+      if (generation !== qcPollGeneration) return;
       setQcEnabled(Boolean(enabled));
       if (!enabled) {
         setQcCode(null);
@@ -50,25 +63,62 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
         return;
       }
       const res = await props.jellyfin.initiateQuickConnect();
+      if (generation !== qcPollGeneration) return;
+      const secret = res.Secret;
       setQcCode(res.Code);
-      setQcSecret(res.Secret);
+      setQcSecret(secret);
 
-      qcPollTimer = setInterval(async () => {
-        const secret = qcSecret();
-        if (!secret) return;
+      const scheduleNextPoll = (): void => {
+        if (generation !== qcPollGeneration) return;
+        qcPollTimer = setTimeout(() => {
+          qcPollTimer = null;
+          void pollQuickConnect(generation, secret);
+        }, QUICK_CONNECT_POLL_INTERVAL_MS);
+      };
+
+      const pollQuickConnect = async (gen: number, activeSecret: string): Promise<void> => {
+        if (gen !== qcPollGeneration || qcPollInFlight) return;
+        qcPollInFlight = true;
         try {
-          const check = await props.jellyfin.getQuickConnectState(secret);
+          const check = await props.jellyfin.getQuickConnectState(activeSecret);
+          if (gen !== qcPollGeneration) return;
+          qcConsecutiveNetworkErrors = 0;
           if (check.Authenticated) {
             stopQuickConnectPolling();
-            const record = await props.setup.loginWithQuickConnect(secret);
+            const record = await props.setup.loginWithQuickConnect(activeSecret);
             store.setSession(record, false);
             props.onAuthenticated();
+            return;
           }
-        } catch {
-          // Keep polling until user cancels or expires
+          scheduleNextPoll();
+        } catch (err) {
+          if (gen !== qcPollGeneration) return;
+          const status =
+            err instanceof JellyfinHttpError
+              ? err.status
+              : typeof (err as { status?: unknown })?.status === 'number'
+                ? (err as { status: number }).status
+                : undefined;
+          if (status === 429 || status === 401 || status === 404) {
+            stopQuickConnectPolling();
+            return;
+          }
+          qcConsecutiveNetworkErrors += 1;
+          if (qcConsecutiveNetworkErrors >= MAX_CONSECUTIVE_QC_NETWORK_ERRORS) {
+            stopQuickConnectPolling();
+            return;
+          }
+          scheduleNextPoll();
+        } finally {
+          if (gen === qcPollGeneration) {
+            qcPollInFlight = false;
+          }
         }
-      }, 3000);
+      };
+
+      scheduleNextPoll();
     } catch {
+      if (generation !== qcPollGeneration) return;
       setQcEnabled(false);
     }
   };
@@ -134,6 +184,7 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
   };
 
   const handleManualLogin = async (): Promise<void> => {
+    stopQuickConnectPolling();
     const user = username().trim();
     if (!user) {
       setErrorMessage('Ingresa tu usuario.');
@@ -146,7 +197,6 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
         await props.setup.addServer(serverUrl().trim());
       }
       const record = await props.setup.login(user, password());
-      stopQuickConnectPolling();
       store.setSession(record, false);
       props.onAuthenticated();
     } catch (err) {
@@ -215,14 +265,7 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
             'margin-bottom': '18px',
           }}
         >
-          <div>
-            <h1 style={{ margin: 0, 'font-size': '30px', 'font-weight': '900' }}>
-              Bienvenido a Jellyx<span style={{ color: 'var(--jx-primary)' }}>.tv</span>
-            </h1>
-            <div style={{ color: 'var(--jx-on-surface-variant)', 'margin-top': '4px' }}>
-              Servidor activo: <strong>{serverName()}</strong>
-            </div>
-          </div>
+          <JellyxWelcomeBanner serverName={serverName()} />
           <Show when={busy()}>
             <JellyxLoadingLogo size={36} label={statusMessage() ?? undefined} />
           </Show>
@@ -310,7 +353,10 @@ export const SetupScreen: Component<SetupScreenProps> = (props) => {
               onMouseEnter={qcRefreshBtn.onMouseEnter}
               onClick={qcRefreshBtn.onClick}
             >
-              ↻ Generar nuevo código
+              <span class="jx-icon-inline">
+                <IconRotateCcw size={16} />
+                Generar nuevo código
+              </span>
             </button>
           </div>
 

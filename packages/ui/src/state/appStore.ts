@@ -16,6 +16,7 @@ import {
 import type { ServerRecord } from '@jellyx/jellyfin';
 import type { PlatformCapabilities } from '@jellyx/platform';
 import type { PlaybackRequest, SubtitleRenderPreference } from '../playerContracts';
+import type { UiPreferencesService, UserPreferences } from '../serviceContracts';
 
 export type MainTabId = 'search' | 'home' | 'libraries' | 'livetv' | 'genres';
 
@@ -80,6 +81,7 @@ export interface AppStoreState {
   updateInfo: AppUpdateInfo | null;
   updateDismissed: boolean;
   subtitleAssMode: SubtitleRenderPreference;
+  preferences: UserPreferences;
   platformState: PlatformRuntimeState;
   myListIds: string[];
   splashVisible: boolean;
@@ -92,10 +94,114 @@ export interface AppStoreInitialOptions {
   readonly isHdrActive?: boolean;
   readonly initialRoute?: AppRoute;
   readonly subtitleAssMode?: SubtitleRenderPreference;
+  readonly initialPreferences?: Partial<UserPreferences>;
+  readonly preferences?: UiPreferencesService;
+  readonly preferencesService?: UiPreferencesService;
   readonly platformId?: TvPlatformId;
   readonly displayName?: string;
   readonly capabilities?: PlatformCapabilities;
   readonly splashVisible?: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  themeMode: 'dark',
+  accent: 'jellyfin',
+  subtitleAssMode: 'auto',
+  preferredAudioLanguage: '',
+  preferredSubtitleLanguage: '',
+  homeShowContinueWatching: true,
+  homeShowNextUp: true,
+  homeShowFavorites: true,
+  homeShowLatest: true,
+  homeShowLiveTv: true,
+  seekIncrementSec: 10,
+  autoSkipIntro: false,
+  autoSkipOutro: false,
+  librarySortBy: 'SortName',
+  librarySortOrder: 'Ascending',
+};
+
+const VALID_ACCENTS: ReadonlySet<string> = new Set([
+  'jellyfin',
+  'netflix',
+  'emerald',
+  'purple',
+  'amber',
+]);
+
+function sanitizePreferencesPatch(
+  raw: Partial<UserPreferences> | null | undefined,
+): Partial<UserPreferences> {
+  if (!raw || typeof raw !== 'object') return {};
+  const patch: {
+    themeMode?: ThemeMode;
+    accent?: AccentColorId;
+    subtitleAssMode?: SubtitleRenderPreference;
+    preferredAudioLanguage?: string;
+    preferredSubtitleLanguage?: string;
+    homeShowContinueWatching?: boolean;
+    homeShowNextUp?: boolean;
+    homeShowFavorites?: boolean;
+    homeShowLatest?: boolean;
+    homeShowLiveTv?: boolean;
+    seekIncrementSec?: number;
+    autoSkipIntro?: boolean;
+    autoSkipOutro?: boolean;
+    librarySortBy?: string;
+    librarySortOrder?: 'Ascending' | 'Descending';
+  } = {};
+
+  if (raw.themeMode === 'dark' || raw.themeMode === 'light') {
+    patch.themeMode = raw.themeMode;
+  }
+  if (typeof raw.accent === 'string' && VALID_ACCENTS.has(raw.accent)) {
+    patch.accent = raw.accent as AccentColorId;
+  }
+  if (raw.subtitleAssMode === 'auto' || raw.subtitleAssMode === 'vtt_lite') {
+    patch.subtitleAssMode = raw.subtitleAssMode;
+  }
+  if (typeof raw.preferredAudioLanguage === 'string') {
+    patch.preferredAudioLanguage = raw.preferredAudioLanguage;
+  }
+  if (typeof raw.preferredSubtitleLanguage === 'string') {
+    patch.preferredSubtitleLanguage = raw.preferredSubtitleLanguage;
+  }
+  if (typeof raw.homeShowContinueWatching === 'boolean') {
+    patch.homeShowContinueWatching = raw.homeShowContinueWatching;
+  }
+  if (typeof raw.homeShowNextUp === 'boolean') {
+    patch.homeShowNextUp = raw.homeShowNextUp;
+  }
+  if (typeof raw.homeShowFavorites === 'boolean') {
+    patch.homeShowFavorites = raw.homeShowFavorites;
+  }
+  if (typeof raw.homeShowLatest === 'boolean') {
+    patch.homeShowLatest = raw.homeShowLatest;
+  }
+  if (typeof raw.homeShowLiveTv === 'boolean') {
+    patch.homeShowLiveTv = raw.homeShowLiveTv;
+  }
+  if (
+    typeof raw.seekIncrementSec === 'number' &&
+    Number.isFinite(raw.seekIncrementSec) &&
+    raw.seekIncrementSec > 0
+  ) {
+    patch.seekIncrementSec = Math.round(raw.seekIncrementSec);
+  }
+  if (typeof raw.autoSkipIntro === 'boolean') {
+    patch.autoSkipIntro = raw.autoSkipIntro;
+  }
+  if (typeof raw.autoSkipOutro === 'boolean') {
+    patch.autoSkipOutro = raw.autoSkipOutro;
+  }
+  if (typeof raw.librarySortBy === 'string' && raw.librarySortBy.trim().length > 0) {
+    patch.librarySortBy = raw.librarySortBy.trim();
+  }
+  if (raw.librarySortOrder === 'Ascending' || raw.librarySortOrder === 'Descending') {
+    patch.librarySortOrder = raw.librarySortOrder;
+  }
+
+  return patch;
 }
 
 const DEFAULT_CAPABILITIES: PlatformCapabilities = {
@@ -147,10 +253,22 @@ function buildInitialPlatformState(
 export function createAppStore(options: AppStoreInitialOptions = {}) {
   const initialRoute: AppRoute = options.initialRoute ?? { name: 'setup' };
   const initialTab: MainTabId = routeToMainTab(initialRoute) ?? 'home';
+  const prefsService = options.preferencesService ?? options.preferences;
+  const initialPrefsPatch = sanitizePreferencesPatch(options.initialPreferences);
+  const initialPreferences: UserPreferences = {
+    ...DEFAULT_USER_PREFERENCES,
+    ...initialPrefsPatch,
+    ...(options.themeMode !== undefined ? { themeMode: options.themeMode } : {}),
+    ...(options.accent !== undefined ? { accent: options.accent } : {}),
+    ...(options.subtitleAssMode !== undefined
+      ? { subtitleAssMode: options.subtitleAssMode }
+      : {}),
+  };
+  const dirtyPreferenceKeys = new Set<keyof UserPreferences>();
 
   const [state, setState] = createStore<AppStoreState>({
-    themeMode: options.themeMode ?? 'dark',
-    accent: options.accent ?? 'jellyfin',
+    themeMode: initialPreferences.themeMode,
+    accent: initialPreferences.accent,
     isHdrActive: options.isHdrActive ?? false,
     currentRoute: initialRoute,
     backStack: [],
@@ -173,7 +291,8 @@ export function createAppStore(options: AppStoreInitialOptions = {}) {
     },
     updateInfo: null,
     updateDismissed: false,
-    subtitleAssMode: options.subtitleAssMode ?? 'auto',
+    subtitleAssMode: initialPreferences.subtitleAssMode,
+    preferences: initialPreferences,
     platformState: buildInitialPlatformState(options),
     myListIds: [],
     splashVisible: options.splashVisible ?? false,
@@ -187,12 +306,83 @@ export function createAppStore(options: AppStoreInitialOptions = {}) {
       isHdrActive: state.isHdrActive,
     });
 
+  const applyPreferencesPatch = (
+    patch: Partial<UserPreferences>,
+    skipDirtyKeys = false,
+  ): Partial<UserPreferences> => {
+    const clean = sanitizePreferencesPatch(patch);
+    const filtered: Record<string, unknown> = {};
+    const keys = Object.keys(clean) as Array<keyof UserPreferences>;
+
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (!key) continue;
+      if (skipDirtyKeys && dirtyPreferenceKeys.has(key)) continue;
+      filtered[key] = clean[key];
+    }
+
+    const applied = filtered as Partial<UserPreferences>;
+    if (Object.keys(applied).length === 0) {
+      return applied;
+    }
+
+    setState('preferences', {
+      ...state.preferences,
+      ...applied,
+    });
+    if (applied.themeMode !== undefined) {
+      setState('themeMode', applied.themeMode);
+    }
+    if (applied.accent !== undefined) {
+      setState('accent', applied.accent);
+    }
+    if (applied.subtitleAssMode !== undefined) {
+      setState('subtitleAssMode', applied.subtitleAssMode);
+    }
+    return applied;
+  };
+
+  const persistPreferencesPatch = (patch: Partial<UserPreferences>): void => {
+    if (!prefsService || Object.keys(patch).length === 0) return;
+    void prefsService.save(patch).catch(() => undefined);
+  };
+
+  const hydratePreferences = (patch: Partial<UserPreferences>): void => {
+    applyPreferencesPatch(patch, false);
+  };
+
+  const updatePreferences = (patch: Partial<UserPreferences>): void => {
+    const applied = applyPreferencesPatch(patch, false);
+    const keys = Object.keys(applied) as Array<keyof UserPreferences>;
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i];
+      if (key) dirtyPreferenceKeys.add(key);
+    }
+    persistPreferencesPatch(applied);
+  };
+
+  const setPreference = <K extends keyof UserPreferences>(
+    key: K,
+    value: UserPreferences[K],
+  ): void => {
+    updatePreferences({ [key]: value } as Partial<UserPreferences>);
+  };
+
+  if (prefsService) {
+    void prefsService
+      .load()
+      .then((loaded) => {
+        applyPreferencesPatch(loaded, true);
+      })
+      .catch(() => undefined);
+  }
+
   const setThemeMode = (mode: ThemeMode): void => {
-    setState('themeMode', mode);
+    updatePreferences({ themeMode: mode });
   };
 
   const setAccent = (accent: AccentColorId): void => {
-    setState('accent', accent);
+    updatePreferences({ accent });
   };
 
   const setHdrActive = (active: boolean): void => {
@@ -200,7 +390,7 @@ export function createAppStore(options: AppStoreInitialOptions = {}) {
   };
 
   const setSubtitleAssMode = (mode: SubtitleRenderPreference): void => {
-    setState('subtitleAssMode', mode);
+    updatePreferences({ subtitleAssMode: mode });
   };
 
   const navigate = (
@@ -427,12 +617,6 @@ export function createAppStore(options: AppStoreInitialOptions = {}) {
       magicRemoteVisible: state.platformState.magicRemoteVisible,
       isSuspended: patch.isSuspended ?? state.platformState.isSuspended,
     });
-    if (
-      patch.capabilities &&
-      (nextCaps.supportsDolbyVision || nextCaps.supportsHdr10 || nextCaps.supportsHdr10Plus)
-    ) {
-      setState('isHdrActive', true);
-    }
   };
 
   const setMagicRemoteVisible = (visible: boolean): void => {
@@ -471,6 +655,9 @@ export function createAppStore(options: AppStoreInitialOptions = {}) {
     setAccent,
     setHdrActive,
     setSubtitleAssMode,
+    hydratePreferences,
+    updatePreferences,
+    setPreference,
     navigate,
     selectTab,
     openPlatformShortcut,

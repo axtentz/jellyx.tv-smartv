@@ -42,6 +42,7 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
       expect(store.state.currentRoute.name).toBe('player');
 
       const forceStop = vi.fn();
+      const stop = vi.fn();
       const resetConcurrentBlock = vi.fn();
       const exitApp = vi.fn(async () => undefined);
 
@@ -64,19 +65,20 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
         isBlocking: true,
       });
 
-      // Confirm modal -> dismisses alert, exits PlayerScreen via goBack, resets concurrent block, calls exitApp
+      // Confirm modal -> dismisses alert, stops playback, exits PlayerScreen via goBack, resets concurrent block, does NOT kill app
       handleBlockingModalConfirm(
         {
-          player: { resetConcurrentBlock } as never,
+          player: { stop, resetConcurrentBlock } as never,
           platform: { exitApp } as never,
         },
         store,
       );
 
       expect(store.state.concurrentAlert.visible).toBe(false);
+      expect(stop).toHaveBeenCalledTimes(1);
       expect(store.state.currentRoute.name).toBe('home');
       expect(resetConcurrentBlock).toHaveBeenCalledTimes(1);
-      expect(exitApp).toHaveBeenCalledTimes(1);
+      expect(exitApp).not.toHaveBeenCalled();
 
       dispose();
     });
@@ -184,6 +186,7 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
     const server = await setup.login('Axel', 'secret');
 
     const sessionStop = vi.fn();
+    const stop = vi.fn();
     const forceStop = vi.fn();
 
     await new Promise<void>((resolve) => {
@@ -194,7 +197,7 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
         handleAppSessionAlert(
           { kind: 'SessionRevoked', reason: 'Token revocado' },
           {
-            player: { forceStop } as never,
+            player: { stop, forceStop } as never,
             session: { stop: sessionStop } as never,
             jellyfin,
             setup,
@@ -206,7 +209,9 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
         await Promise.resolve();
 
         expect(sessionStop).toHaveBeenCalledTimes(1);
-        expect(forceStop).toHaveBeenCalledWith('Token revocado');
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(forceStop).not.toHaveBeenCalled();
+        expect(store.state.concurrentAlert.visible).toBe(false);
         expect(jellyfin.getAccessToken()).toBeUndefined();
         expect(jellyfin.getUserId()).toBeUndefined();
         expect(store.state.session.isAuthenticated).toBe(false);
@@ -220,6 +225,29 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
         dispose();
         resolve();
       });
+    });
+  });
+
+  it('does not call postCapabilities on handleAppResume while on setup route', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'setup' } });
+      store.setPlatformInfo({ isSuspended: true });
+      const postCapabilities = vi.fn(async () => undefined);
+      const sessionResume = vi.fn();
+
+      handleAppResume(
+        {
+          session: { resume: sessionResume } as never,
+          jellyfin: { postCapabilities } as never,
+        },
+        store,
+      );
+
+      expect(store.state.platformState.isSuspended).toBe(false);
+      expect(sessionResume).toHaveBeenCalledTimes(1);
+      expect(postCapabilities).not.toHaveBeenCalled();
+
+      dispose();
     });
   });
 
@@ -272,6 +300,296 @@ describe('UI session enforcement (ForceStopPlayback, SessionRevoked, key lock, l
         dispose();
         resolve();
       });
+    });
+  });
+
+  it('blurs <input> and exits edit mode on BACK/UP/DOWN while preserving LEFT/RIGHT cursor movement inside input', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'home' } });
+      store.navigate({ name: 'settings' });
+      const nav = new SpatialNavigationEngine();
+      const moveSpy = vi.spyOn(nav, 'move');
+      const activateSpy = vi.spyOn(nav, 'activateCurrent');
+
+      const inputBlur = vi.fn();
+      const inputTarget = {
+        tagName: 'INPUT',
+        type: 'text',
+        blur: inputBlur,
+      } as unknown as EventTarget;
+
+      // LEFT/RIGHT inside focused input are NOT intercepted by spatial nav
+      const leftPrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 37,
+          key: 'ArrowLeft',
+          target: inputTarget,
+          preventDefault: leftPrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(leftPrevent).not.toHaveBeenCalled();
+      expect(moveSpy).not.toHaveBeenCalled();
+      expect(inputBlur).not.toHaveBeenCalled();
+
+      // Backspace inside focused input MUST NOT blur or preventDefault (allows deleting characters)
+      const backspacePrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 8,
+          key: 'Backspace',
+          target: inputTarget,
+          preventDefault: backspacePrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(backspacePrevent).not.toHaveBeenCalled();
+      expect(inputBlur).not.toHaveBeenCalled();
+
+      // Escape inside focused input blurs input and stays on current route
+      const escapePrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 27,
+          key: 'Escape',
+          target: inputTarget,
+          preventDefault: escapePrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(escapePrevent).toHaveBeenCalledTimes(1);
+      expect(inputBlur).toHaveBeenCalledTimes(1);
+      expect(store.state.currentRoute.name).toBe('settings');
+
+      // TV BACK (10009) inside focused input blurs input and stays on current route
+      const backPrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 10009,
+          key: 'XF86Back',
+          target: inputTarget,
+          preventDefault: backPrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(backPrevent).toHaveBeenCalledTimes(1);
+      expect(inputBlur).toHaveBeenCalledTimes(2);
+      expect(store.state.currentRoute.name).toBe('settings');
+
+      // DOWN inside focused input blurs input and moves spatial focus DOWN
+      const downPrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 40,
+          key: 'ArrowDown',
+          target: inputTarget,
+          preventDefault: downPrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(downPrevent).toHaveBeenCalledTimes(1);
+      expect(inputBlur).toHaveBeenCalledTimes(3);
+      expect(moveSpy).toHaveBeenCalledWith('DOWN');
+
+      // SELECT when NOT in edit mode activates current focusable
+      const selectPrevent = vi.fn();
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 13,
+          key: 'Enter',
+          target: null,
+          preventDefault: selectPrevent,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: {} as never },
+        store,
+        nav,
+      );
+      expect(selectPrevent).toHaveBeenCalledTimes(1);
+      expect(activateSpy).toHaveBeenCalledTimes(1);
+
+      dispose();
+    });
+  });
+
+  it('intercepts player BACK/OSD/INFO/CHANNEL keys via onPlayerAction and applies custom seekIncrementMs', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'home' } });
+      store.navigate({
+        name: 'player',
+        request: {
+          itemId: 'mov-9',
+          itemKind: 'Movie',
+          title: 'Movie 9',
+          sourceUrl: 'https://jf.test/video.mp4',
+          isLiveTv: false,
+        },
+      });
+      const nav = new SpatialNavigationEngine();
+      const moveSpy = vi.spyOn(nav, 'move');
+      const seekBy = vi.fn();
+
+      // When onPlayerAction handles BACK (e.g. closing an overlay), store.goBack() does not run
+      const onPlayerAction = vi.fn((action: string) => action === 'BACK' || action === 'INFO' || action === 'LEFT');
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 10009,
+          key: 'XF86Back',
+          target: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: { seekBy } as never },
+        store,
+        nav,
+        { onPlayerAction, seekIncrementMs: 15_000 },
+      );
+      expect(onPlayerAction).toHaveBeenCalledWith('BACK');
+      expect(store.state.currentRoute.name).toBe('player');
+
+      // INFO and LEFT handled by player without triggering spatial move
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 457,
+          key: 'Info',
+          target: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: { seekBy } as never },
+        store,
+        nav,
+        { onPlayerAction, seekIncrementMs: 15_000 },
+      );
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 37,
+          key: 'ArrowLeft',
+          target: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: { seekBy } as never },
+        store,
+        nav,
+        { onPlayerAction, seekIncrementMs: 15_000 },
+      );
+      expect(onPlayerAction).toHaveBeenCalledWith('INFO');
+      expect(onPlayerAction).toHaveBeenCalledWith('LEFT');
+      expect(moveSpy).not.toHaveBeenCalled();
+
+      // REWIND / FAST_FORWARD use custom seekIncrementMs
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 417,
+          key: 'MediaFastForward',
+          target: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: { seekBy } as never },
+        store,
+        nav,
+        { onPlayerAction, seekIncrementMs: 15_000 },
+      );
+      expect(seekBy).toHaveBeenCalledWith(15_000);
+
+      // When onPlayerAction returns false on BACK, store.goBack() exits player
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 10009,
+          key: 'XF86Back',
+          target: null,
+          preventDefault: vi.fn(),
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'tizen' } as never, player: { seekBy } as never },
+        store,
+        nav,
+        { onPlayerAction: () => false, seekIncrementMs: 15_000 },
+      );
+      expect(store.state.currentRoute.name).toBe('home');
+
+      dispose();
+    });
+  });
+
+  it('routes browser player Space key to PLAY_PAUSE without calling nav.activateCurrent()', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'home' } });
+      store.navigate({
+        name: 'player',
+        request: {
+          itemId: 'mov-space',
+          itemKind: 'Movie',
+          title: 'Movie Space',
+          sourceUrl: 'https://jf.test/video.mp4',
+          isLiveTv: false,
+        },
+      });
+      const nav = new SpatialNavigationEngine();
+      const activateSpy = vi.spyOn(nav, 'activateCurrent');
+      const togglePlayPause = vi.fn();
+
+      // Case 1: onPlayerAction returns false -> falls back to services.player.togglePlayPause()
+      const preventDefault1 = vi.fn();
+      const onPlayerAction1 = vi.fn(() => false);
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 32,
+          key: ' ',
+          target: null,
+          preventDefault: preventDefault1,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: { togglePlayPause } as never },
+        store,
+        nav,
+        { onPlayerAction: onPlayerAction1 },
+      );
+      expect(preventDefault1).toHaveBeenCalledTimes(1);
+      expect(onPlayerAction1).toHaveBeenCalledWith('PLAY_PAUSE');
+      expect(togglePlayPause).toHaveBeenCalledTimes(1);
+      expect(activateSpy).not.toHaveBeenCalled();
+
+      // Case 2: onPlayerAction handles PLAY_PAUSE and returns true -> does not double-toggle
+      const preventDefault2 = vi.fn();
+      const onPlayerAction2 = vi.fn(() => true);
+      handleAppRemoteKeyDown(
+        {
+          keyCode: 32,
+          key: ' ',
+          target: null,
+          preventDefault: preventDefault2,
+          stopPropagation: vi.fn(),
+        },
+        { platform: { id: 'browser' } as never, player: { togglePlayPause } as never },
+        store,
+        nav,
+        { onPlayerAction: onPlayerAction2 },
+      );
+      expect(preventDefault2).toHaveBeenCalledTimes(1);
+      expect(onPlayerAction2).toHaveBeenCalledWith('PLAY_PAUSE');
+      expect(togglePlayPause).toHaveBeenCalledTimes(1);
+      expect(activateSpy).not.toHaveBeenCalled();
+
+      dispose();
     });
   });
 });

@@ -10,6 +10,55 @@ export * from './utils/uiHelpers';
 
 export { JellyxLoadingLogo, type JellyxLoadingLogoProps } from './components/JellyxLoadingLogo';
 export {
+  IconPlay,
+  IconPause,
+  IconSkipBack,
+  IconSkipForward,
+  IconInfo,
+  IconSpeaker,
+  IconClosedCaption,
+  IconGauge,
+  IconHeart,
+  IconLibrary,
+  IconTv,
+  IconRotateCcw,
+  IconWatchParty,
+  IconArrowLeft,
+  IconSearch,
+  IconHome,
+  IconGenres,
+  IconSettings,
+  IconUser,
+  IconFilm,
+  IconCheck,
+  IconVolume,
+  IconMaximize,
+  IconMinimize,
+  IconX,
+  IconBookmark,
+  IconAlertCircle,
+  IconMoon,
+  IconSun,
+  IconStar,
+  IconFolder,
+  IconMic,
+  IconPictureInPicture,
+  type IconProps,
+  type IconHeartProps,
+  type IconVolumeProps,
+  type IconStarProps,
+} from './components/JellyxIcons';
+export {
+  JellyxLogoMark,
+  JELLYX_BRAND_RED,
+  JELLYX_BRAND_GREY,
+  type JellyxLogoMarkProps,
+} from './components/JellyxLogoMark';
+export {
+  JellyxWelcomeBanner,
+  type JellyxWelcomeBannerProps,
+} from './components/JellyxWelcomeBanner';
+export {
   JellyxStartupSplash,
   playStartupChimeSafely,
   type JellyxStartupSplashProps,
@@ -29,6 +78,7 @@ export {
   type VirtualGridProps,
   type VirtualGridWindow,
 } from './components/VirtualGrid';
+export { ActorsRow, type ActorsRowProps } from './components/ActorsRow';
 export { ItemCard, type ItemCardProps } from './components/ItemCard';
 export {
   ConcurrentScreenAlertModal,

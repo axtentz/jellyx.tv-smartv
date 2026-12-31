@@ -1,4 +1,4 @@
-import { For, createMemo, createSignal, type JSX } from 'solid-js';
+import { For, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import type { PerformanceBudget, RamProfileTier } from '@jellyx/core';
 
 export function getGridRowOverscanForTier(tier: RamProfileTier): number {
@@ -69,7 +69,7 @@ export function VirtualGrid<T>(props: VirtualGridProps<T>): JSX.Element {
   const [viewportHeight, setViewportHeight] = createSignal(props.viewportHeight ?? 520);
 
   const itemWidth = () => props.itemWidth ?? 180;
-  const itemHeight = () => props.itemHeight ?? 300;
+  const itemHeight = () => props.itemHeight ?? 352;
   const gap = () => props.gap ?? 18;
   const columns = () =>
     Math.max(1, Math.floor((viewportWidth() + gap()) / (itemWidth() + gap())));
@@ -130,17 +130,50 @@ export function VirtualGrid<T>(props: VirtualGridProps<T>): JSX.Element {
     }
   };
 
+  const measureViewport = (): void => {
+    if (!viewportEl) return;
+    if (viewportEl.clientWidth > 0) {
+      setViewportWidth(viewportEl.clientWidth);
+    }
+    if (viewportEl.clientHeight > 0) {
+      setViewportHeight(viewportEl.clientHeight);
+    }
+  };
+
+  onMount(() => {
+    measureViewport();
+
+    let ro: ResizeObserver | undefined;
+    const onWindowResize = (): void => {
+      measureViewport();
+    };
+
+    if (viewportEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        measureViewport();
+      });
+      ro.observe(viewportEl);
+    } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    onCleanup(() => {
+      if (ro) {
+        ro.disconnect();
+      } else if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    });
+  });
+
   return (
     <div
       class="jx-virtual-grid-viewport"
-      style={{ height: props.viewportHeight ? `${props.viewportHeight}px` : '100%' }}
-      ref={(el) => {
-        viewportEl = el;
-        if (el) {
-          if (el.clientWidth > 0) setViewportWidth(el.clientWidth);
-          if (el.clientHeight > 0) setViewportHeight(el.clientHeight);
-        }
+      style={{
+        height: props.viewportHeight ? `${props.viewportHeight}px` : '100%',
+        'min-height': props.viewportHeight ? undefined : '420px',
       }}
+      ref={viewportEl}
       onScroll={(e) => {
         setScrollTop(e.currentTarget.scrollTop);
       }}

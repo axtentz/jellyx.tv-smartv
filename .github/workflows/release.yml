@@ -1,0 +1,177 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.8-beta.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          IS_PRERELEASE="false"
+          if echo "$TAG" | grep -qE -- '-(alpha|beta|rc)'; then
+            IS_PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+      - name: Run Vitest suite
+        run: npm test
+
+      - name: Build clean Smart TV & Web TV apps (no telemetry secrets)
+        env:
+          VITE_REMOTE_BUNDLE: 'false'
+        run: npm run build
+
+      - name: Package Samsung Tizen (.wgt) & LG webOS stage
+        run: |
+          node tools/package-tizen.mjs
+          node tools/package-webos.mjs
+
+      - name: Assemble standardized release assets & manifest
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          rm -rf release-assets
+          mkdir -p release-assets
+
+          TIZEN_WGT="$(ls apps/tizen/release/jellyx-tizen-v*.wgt | head -n 1)"
+          cp "$TIZEN_WGT" "release-assets/JellyX_Tizen_${TAG}.wgt"
+          tar -czf "release-assets/JellyX_Web_${TAG}.tar.gz" -C apps/web-tv/dist .
+          tar -czf "release-assets/JellyX_webOS_Stage_${TAG}.tar.gz" -C apps/webos/release/stage .
+
+          (
+            cd release-assets
+            for f in JellyX_Tizen_${TAG}.wgt JellyX_Web_${TAG}.tar.gz JellyX_webOS_Stage_${TAG}.tar.gz; do
+              sha256sum "$f" > "${f}.sha256"
+            done
+            sha256sum JellyX_Tizen_${TAG}.wgt JellyX_Web_${TAG}.tar.gz JellyX_webOS_Stage_${TAG}.tar.gz > SHA256SUMS.txt
+          )
+
+          node - <<'NODE'
+          const crypto = require('node:crypto');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { TAG, VERSION, IS_PRERELEASE, REPO, COMMIT } = process.env;
+          const entries = [
+            { name: `JellyX_Tizen_${TAG}.wgt`, platform: 'tizen' },
+            { name: `JellyX_Web_${TAG}.tar.gz`, platform: 'web' },
+            { name: `JellyX_webOS_Stage_${TAG}.tar.gz`, platform: 'webos-stage' },
+          ];
+          const assets = entries.map((e) => {
+            const p = path.join('release-assets', e.name);
+            const buf = fs.readFileSync(p);
+            const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+            return {
+              name: e.name,
+              platform: e.platform,
+              size: buf.length,
+              sha256,
+              downloadUrl: `https://github.com/${REPO}/releases/download/${TAG}/${e.name}`,
+            };
+          });
+          const manifest = {
+            app: 'JellyX.TV Smart TV & Web',
+            repo: REPO,
+            tag: TAG,
+            version: VERSION,
+            prerelease: IS_PRERELEASE === 'true',
+            commit: COMMIT,
+            publishedAt: new Date().toISOString(),
+            assets,
+          };
+          fs.writeFileSync('release-assets/build-manifest.json', JSON.stringify(manifest, null, 2) + '\n');
+          NODE
+
+          ls -lh release-assets
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.wgt
+            release-assets/*.tar.gz
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          cat > release-notes.md <<EOF
+          ## English
+
+          Beta release **${TAG}** of **JellyX.TV Smart TV & Web** (Samsung Tizen, LG webOS stage, and Web TV browser client):
+
+          - Kotlin 1:1 visual & iconographic parity (Material3 TV buttons, exact SVG icons from \`jellyx/core\`, borderless seekbar, 5s OSD auto-hide, centered overlays/drawers).
+          - Clean public beta build (**no** private telemetry secrets embedded).
+          - Standardized checksums (\`SHA256SUMS.txt\`), \`build-manifest.json\`, and GitHub Build Provenance attestations.
+
+          ### Assets
+          - \`JellyX_Tizen_${TAG}.wgt\` — Samsung Tizen Smart TV package (sideload via Tizen Studio / Apps2Samsung).
+          - \`JellyX_Web_${TAG}.tar.gz\` — Web TV static bundle.
+          - \`JellyX_webOS_Stage_${TAG}.tar.gz\` — LG webOS staging bundle (pack with \`ares-package\`).
+
+          ---
+
+          ## Español
+
+          Lanzamiento beta **${TAG}** de **JellyX.TV Smart TV & Web** (Samsung Tizen, stage LG webOS y Web TV navegador):
+
+          - Paridad visual e iconográfica 1:1 con Kotlin (botones Material3 TV, SVGs exactos de \`jellyx/core\`, seekbar sin borde, auto-hide OSD de 5s y overlays/drawers centrados).
+          - Compilación beta pública limpia (**sin** secretos privados de telemetría embebidos).
+          - Checksums estandarizados (\`SHA256SUMS.txt\`), \`build-manifest.json\` y firmas de procedencia en GitHub Actions.
+          EOF
+
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "JellyX.TV Smart TV & Web ${TAG}" \
+              --notes-file release-notes.md \
+              $PRERELEASE_FLAG
+          fi

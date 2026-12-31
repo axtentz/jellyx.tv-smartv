@@ -90,6 +90,7 @@ export interface VideoElementLike {
   readonly webkitDroppedFrameCount?: number;
   preload?: string;
   crossOrigin?: string | null;
+  muted?: boolean;
   load(): void;
   play(): Promise<void> | void;
   pause(): void;
@@ -103,6 +104,26 @@ export interface VideoElementLike {
 export interface NativeVideoEngineOptions {
   videoElement?: VideoElementLike;
   engineId?: PlayerEngineId;
+}
+
+export function isPlayAutoplayOrAbortError(err: unknown): boolean {
+  const rec = (err && typeof err === 'object' ? err : null) as
+    | { name?: unknown; message?: unknown }
+    | null;
+  if (rec?.name === 'NotAllowedError' || rec?.name === 'AbortError') {
+    return true;
+  }
+  return /notallowederror|user gesture|aborterror/i.test(
+    String(rec?.message ?? err),
+  );
+}
+
+export function isPlayAbortError(err: unknown): boolean {
+  const rec = (err && typeof err === 'object' ? err : null) as
+    | { name?: unknown; message?: unknown }
+    | null;
+  if (rec?.name === 'AbortError') return true;
+  return /aborterror/i.test(String(rec?.message ?? err));
 }
 
 export function computeBufferedAheadMs(
@@ -157,6 +178,7 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
   private tracks: PlaybackTrack[] = [];
   private currentRequest: EngineLoadRequest | null = null;
   private telemetry: PlayerTelemetry;
+  private wantPlay = false;
   private destroyed = false;
   private boundListeners: Array<{ type: string; fn: (event?: unknown) => void }> = [];
   private cueCleanups: Array<() => void> = [];
@@ -188,6 +210,33 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
     this.boundListeners.push({ type, fn });
   }
 
+  private async ensurePlaybackStarted(): Promise<void> {
+    if (!this.wantPlay || this.destroyed || !this.video.paused) return;
+    try {
+      const result = this.video.play();
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        await result;
+      }
+      this.setState('PLAYING');
+    } catch (err) {
+      if (!isPlayAutoplayOrAbortError(err) || isPlayAbortError(err)) {
+        return;
+      }
+      try {
+        this.video.muted = true;
+        const mutedResult = this.video.play();
+        if (mutedResult && typeof (mutedResult as Promise<void>).then === 'function') {
+          await mutedResult;
+        }
+        this.setState('PLAYING');
+      } catch (mutedErr) {
+        if (isPlayAutoplayOrAbortError(mutedErr)) {
+          this.setState('PAUSED');
+        }
+      }
+    }
+  }
+
   private attachVideoEvents(): void {
     this.addVideoListener('loadstart', () => {
       if (this.state !== 'LOADING') {
@@ -200,19 +249,36 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
         try {
           this.video.currentTime = this.pendingStartPositionSec;
         } catch {
-          // Ignore seek errors before readyState allows seeking
+          // Ignore seek errors before readyState allows seeking; retry on canplay
         }
-        this.pendingStartPositionSec = 0;
+        if (this.video.currentTime > 0) {
+          this.pendingStartPositionSec = 0;
+        }
       }
       this.refreshResolutionFromElement();
       this.syncTracks();
     });
 
+    this.addVideoListener('loadeddata', () => {
+      void this.ensurePlaybackStarted();
+    });
+
     this.addVideoListener('canplay', () => {
+      if (this.pendingStartPositionSec > 0) {
+        if (this.video.currentTime === 0) {
+          try {
+            this.video.currentTime = this.pendingStartPositionSec;
+          } catch {
+            // Ignore seek errors
+          }
+        }
+        this.pendingStartPositionSec = 0;
+      }
       if (this.state === 'LOADING' || this.state === 'BUFFERING') {
         this.bus.emit({ type: 'buffering', isBuffering: false });
         this.setState(this.video.paused ? 'READY' : 'PLAYING');
       }
+      void this.ensurePlaybackStarted();
     });
 
     this.addVideoListener('playing', () => {
@@ -412,25 +478,52 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
 
   async play(): Promise<void> {
     if (this.destroyed) return;
-    const result = this.video.play();
-    if (result && typeof (result as Promise<void>).then === 'function') {
-      await result;
+    this.wantPlay = true;
+    try {
+      const result = this.video.play();
+      if (result && typeof (result as Promise<void>).then === 'function') {
+        await result;
+      }
+      this.setState('PLAYING');
+    } catch (err) {
+      if (!isPlayAutoplayOrAbortError(err)) {
+        throw err;
+      }
+      if (isPlayAbortError(err)) {
+        return;
+      }
+      try {
+        this.video.muted = true;
+        const mutedResult = this.video.play();
+        if (mutedResult && typeof (mutedResult as Promise<void>).then === 'function') {
+          await mutedResult;
+        }
+        this.setState('PLAYING');
+      } catch (mutedErr) {
+        if (isPlayAutoplayOrAbortError(mutedErr)) {
+          this.setState('PAUSED');
+          return;
+        }
+        throw mutedErr;
+      }
     }
-    this.setState('PLAYING');
   }
 
   pause(): void {
+    this.wantPlay = false;
     this.video.pause();
     this.setState('PAUSED');
   }
 
   stop(): void {
+    this.wantPlay = false;
     this.teardownVideoMedia();
     this.setState('IDLE');
   }
 
   seekTo(positionMs: number): void {
     const clampedSec = Math.max(0, positionMs / 1000);
+    this.pendingStartPositionSec = 0;
     this.video.currentTime = clampedSec;
   }
 
@@ -513,10 +606,27 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
 
   getTelemetry(): PlayerTelemetry {
     this.refreshResolutionFromElement();
+    let decodedFrames = 0;
+    if (typeof this.video.getVideoPlaybackQuality === 'function') {
+      try {
+        const q = this.video.getVideoPlaybackQuality();
+        if (q && typeof q.totalVideoFrames === 'number' && Number.isFinite(q.totalVideoFrames)) {
+          decodedFrames = q.totalVideoFrames;
+        }
+      } catch {
+        decodedFrames = 0;
+      }
+    }
+    const audioStream = this.currentRequest?.source?.mediaStreams?.find(
+      (s) => s.type === 'AUDIO',
+    );
     return {
       ...this.telemetry,
+      audioCodec: this.telemetry.audioCodec ?? audioStream?.codec ?? null,
+      audioChannels: this.telemetry.audioChannels ?? audioStream?.channels ?? null,
       bufferAheadSec: Math.round((this.getBufferedAheadMs() / 1000) * 10) / 10,
       droppedFrames: this.getDroppedFrames(),
+      decodedFrames,
     };
   }
 
@@ -549,6 +659,7 @@ export class NativeVideoEngine implements PlayerEngineAdapter {
 
   destroy(): void {
     if (this.destroyed) return;
+    this.wantPlay = false;
     this.destroyed = true;
 
     for (let i = 0; i < this.boundListeners.length; i += 1) {

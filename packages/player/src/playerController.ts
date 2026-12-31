@@ -33,7 +33,13 @@ import type {
   SubtitleRenderMode,
 } from './types';
 import { isHdrStream } from './engines/baseEngine';
-import { BufferingWatchdog, type WatchdogTimeoutEvent } from './watchdog';
+import { isPlayAutoplayOrAbortError } from './engines/nativeVideoEngine';
+import {
+  BufferingWatchdog,
+  LIVE_RECONNECT_BACKOFF_MS,
+  MAX_LIVE_RECONNECT_ATTEMPTS,
+  type WatchdogTimeoutEvent,
+} from './watchdog';
 
 export class PlaybackBlockedError extends Error {
   readonly errorCode: string;
@@ -295,8 +301,10 @@ export class PlayerController {
   private retriedHttpItemIds = new Set<string>();
   private triedAudioTranscode = false;
   private triedContainerRemux = false;
+  private triedVodEngineFailover = false;
   private downgradedTo1080p = false;
   private liveReconnectAttempts = 0;
+  private totalLiveReconnectCount = 0;
   private liveFailoverCount = 0;
   private liveReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private progressReportTimer: ReturnType<typeof setInterval> | null = null;
@@ -322,8 +330,32 @@ export class PlayerController {
     return this.snapshot;
   }
 
+  refreshTelemetry(): PlayerControllerSnapshot {
+    if (!this.engine || this.destroyed) return this.snapshot;
+    const engineTel = this.engine.getTelemetry();
+    const prev = this.snapshot.telemetry;
+    const audioStream = this.currentSource?.mediaStreams.find((s) => s.type === 'AUDIO');
+    this.updateSnapshot({
+      bufferedAheadMs: this.engine.getBufferedAheadMs(),
+      telemetry: {
+        ...engineTel,
+        selectionReason: prev?.selectionReason ?? engineTel.selectionReason,
+        fallbackReason: prev?.fallbackReason ?? engineTel.fallbackReason,
+        audioCodec: engineTel.audioCodec ?? prev?.audioCodec ?? audioStream?.codec ?? null,
+        audioChannels:
+          engineTel.audioChannels ?? prev?.audioChannels ?? audioStream?.channels ?? null,
+        container: engineTel.container ?? prev?.container ?? this.currentSource?.container ?? null,
+      },
+    });
+    return this.snapshot;
+  }
+
   getCurrentUrl(): string | null {
     return this.currentUrl;
+  }
+
+  getReconnectCount(): number {
+    return this.totalLiveReconnectCount;
   }
 
   subscribe(
@@ -670,10 +702,55 @@ export class PlayerController {
     return true;
   }
 
-  private async failoverLiveTvEngine(reason: string): Promise<void> {
+  private async failoverVodToNativeVideo(reason: string): Promise<boolean> {
+    if (!this.currentRequest || !this.currentSource) return false;
+    if (this.snapshot.isLiveTv || this.triedVodEngineFailover) return false;
+    if (this.engine?.engineId !== 'AVPLAY_TIZEN') return false;
+    if (!this.config.engineFactories.nativeVideo) return false;
+
+    this.triedVodEngineFailover = true;
+    const resumePosMs =
+      this.snapshot.positionMs > 0
+        ? this.snapshot.positionMs
+        : this.currentRequest.resumePositionMs ?? 0;
+
+    await this.mountSourceOnEngine(
+      this.currentRequest,
+      this.currentSource,
+      'NATIVE_VIDEO',
+      this.snapshot.telemetry?.selectionReason ?? 'VOD_ENGINE_FAILOVER',
+      reason,
+      resumePosMs,
+      this.currentUrl ?? this.currentSource.path,
+    );
+    return true;
+  }
+
+  private async failoverLiveTvEngine(
+    reason: string,
+    httpStatus?: number,
+  ): Promise<void> {
     if (!this.currentRequest || !this.currentSource) return;
     const currentEngineId = this.engine?.engineId ?? 'MSE_LIVE_TV';
     let targetEngineId: PlayerEngineId | null = null;
+
+    if (
+      currentEngineId === 'MSE_LIVE_TV' &&
+      this.config.platformId === 'browser'
+    ) {
+      if (this.liveReconnectAttempts < MAX_LIVE_RECONNECT_ATTEMPTS) {
+        this.scheduleLiveReconnect(reason);
+        return;
+      }
+      this.updateSnapshot({
+        state: 'ERROR',
+        errorMessage:
+          httpStatus === 500
+            ? 'El canal no tiene señal disponible en este momento (error del origen).'
+            : `Live TV failover exhausted (${reason})`,
+      });
+      return;
+    }
 
     if (
       currentEngineId === 'MSE_LIVE_TV' &&
@@ -696,7 +773,10 @@ export class PlayerController {
     if (!targetEngineId || this.liveFailoverCount >= 1) {
       this.updateSnapshot({
         state: 'ERROR',
-        errorMessage: `Live TV failover exhausted (${reason})`,
+        errorMessage:
+          httpStatus === 500
+            ? 'El canal no tiene señal disponible en este momento (error del origen).'
+            : `Live TV failover exhausted (${reason})`,
       });
       return;
     }
@@ -719,7 +799,13 @@ export class PlayerController {
 
     this.clearLiveReconnectTimer();
     this.watchdog.cancel();
+    const attemptIndex = this.liveReconnectAttempts;
+    const delayMs =
+      LIVE_RECONNECT_BACKOFF_MS[
+        Math.min(attemptIndex, LIVE_RECONNECT_BACKOFF_MS.length - 1)
+      ] ?? WATCHDOG_CONSTANTS.liveReconnectDelayMs;
     this.liveReconnectAttempts += 1;
+    this.totalLiveReconnectCount += 1;
     this.updateSnapshot({
       state: 'RECONNECTING',
       errorMessage: null,
@@ -747,7 +833,7 @@ export class PlayerController {
         0,
         this.currentSource.path,
       );
-    }, WATCHDOG_CONSTANTS.liveReconnectDelayMs);
+    }, delayMs);
   }
 
   private async downgradeVodToSource(
@@ -811,11 +897,11 @@ export class PlayerController {
     }
 
     if (this.snapshot.isLiveTv) {
-      if (this.liveReconnectAttempts < 1) {
+      if (this.liveReconnectAttempts < MAX_LIVE_RECONNECT_ATTEMPTS) {
         this.scheduleLiveReconnect(error.code);
         return;
       }
-      await this.failoverLiveTvEngine(error.code);
+      await this.failoverLiveTvEngine(error.code, error.httpStatus);
       return;
     }
 
@@ -827,6 +913,12 @@ export class PlayerController {
     ) {
       const retried = await this.attemptSingleHttpRetry(error.code);
       if (retried) return;
+    }
+
+    // VOD engine failover (AVPLAY_TIZEN -> NATIVE_VIDEO) immediately on fatal codec error
+    if (error.category === 'codec' && !error.recoverable) {
+      const failedOver = await this.failoverVodToNativeVideo(error.code);
+      if (failedOver) return;
     }
 
     // VOD step 2: codec/media fallback -> audio transcode or container remux
@@ -873,6 +965,11 @@ export class PlayerController {
           return;
         }
       }
+
+      if (error.category === 'codec') {
+        const failedOver = await this.failoverVodToNativeVideo(error.code);
+        if (failedOver) return;
+      }
     }
 
     // VOD step 3: downgrade to 1080p SDR source if available
@@ -912,6 +1009,13 @@ export class PlayerController {
       if (matchedAudio) {
         void this.engine.selectAudioTrack(matchedAudio.id);
         this.updateSnapshot({ activeAudioTrackId: matchedAudio.id });
+      }
+    } else if (this.snapshot.activeAudioTrackId === null) {
+      const audioTracks = tracks.filter((t) => t.type === 'audio');
+      const defaultAudio =
+        audioTracks.find((t) => t.isDefault) ?? audioTracks[0] ?? null;
+      if (defaultAudio) {
+        this.updateSnapshot({ activeAudioTrackId: defaultAudio.id });
       }
     }
 
@@ -1061,6 +1165,7 @@ export class PlayerController {
     this.appliedTrackSessionKey = null;
 
     const videoStream = source.mediaStreams.find((s) => s.type === 'VIDEO');
+    const audioStream = source.mediaStreams.find((s) => s.type === 'AUDIO');
     const isHdrActive = isHdrStream(videoStream);
     const subtitleRenderMode = this.resolveSubtitleMode(request, source);
 
@@ -1075,10 +1180,12 @@ export class PlayerController {
           ? `${videoStream.width}x${videoStream.height}`
           : null,
       codec: videoStream?.codec ?? null,
+      audioCodec: audioStream?.codec ?? null,
+      audioChannels: audioStream?.channels ?? null,
+      container: source.container ?? null,
       isHdr: isHdrActive,
       videoBitrateBps: videoStream?.bitRate ?? source.bitrate ?? null,
-      audioBitrateBps:
-        source.mediaStreams.find((s) => s.type === 'AUDIO')?.bitRate ?? null,
+      audioBitrateBps: audioStream?.bitRate ?? null,
       isLiveTv: Boolean(request.isLiveTv),
     };
 
@@ -1099,13 +1206,17 @@ export class PlayerController {
           if (event.state === 'READY' || event.state === 'PLAYING') {
             this.watchdog.cancel();
             this.liveReconnectAttempts = 0;
+            const engineTel = engine.getTelemetry();
             this.updateSnapshot({
               state: event.state,
               errorMessage: null,
               telemetry: {
-                ...engine.getTelemetry(),
+                ...engineTel,
                 selectionReason,
                 fallbackReason,
+                audioCodec: engineTel.audioCodec ?? baseTelemetry.audioCodec ?? null,
+                audioChannels: engineTel.audioChannels ?? baseTelemetry.audioChannels ?? null,
+                container: engineTel.container ?? baseTelemetry.container ?? null,
               },
             });
             this.applySessionPreferencesIfNeeded(engine.getTracks());
@@ -1150,14 +1261,18 @@ export class PlayerController {
               : this.snapshot.durationMs;
           const bufferedAheadMs =
             event.bufferedAheadMs ?? engine.getBufferedAheadMs();
+          const engineTel = engine.getTelemetry();
           this.updateSnapshot({
             positionMs: event.positionMs,
             durationMs,
             bufferedAheadMs,
             telemetry: {
-              ...engine.getTelemetry(),
+              ...engineTel,
               selectionReason,
               fallbackReason,
+              audioCodec: engineTel.audioCodec ?? baseTelemetry.audioCodec ?? null,
+              audioChannels: engineTel.audioChannels ?? baseTelemetry.audioChannels ?? null,
+              container: engineTel.container ?? baseTelemetry.container ?? null,
             },
           });
           this.updateSegmentsAndCountdown(event.positionMs);
@@ -1176,7 +1291,7 @@ export class PlayerController {
           this.watchdog.cancel();
           this.clearProgressReportTimer();
           if (this.snapshot.isLiveTv) {
-            if (this.liveReconnectAttempts < 1) {
+            if (this.liveReconnectAttempts < MAX_LIVE_RECONNECT_ATTEMPTS) {
               this.scheduleLiveReconnect('LIVE_UNEXPECTED_ENDED');
             } else {
               void this.failoverLiveTvEngine('LIVE_UNEXPECTED_ENDED');
@@ -1246,6 +1361,10 @@ export class PlayerController {
         await this.blockByConcurrentLimit(message);
         return;
       }
+      if (isPlayAutoplayOrAbortError(err)) {
+        this.watchdog.cancel();
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       await this.handleEngineError({
         code: 'ENGINE_LOAD_FAILED',
@@ -1290,8 +1409,10 @@ export class PlayerController {
     this.segments = [];
     this.triedAudioTranscode = false;
     this.triedContainerRemux = false;
+    this.triedVodEngineFailover = false;
     this.downgradedTo1080p = false;
     this.liveReconnectAttempts = 0;
+    this.totalLiveReconnectCount = 0;
     this.liveFailoverCount = 0;
     this.preloadedForItemId = null;
 

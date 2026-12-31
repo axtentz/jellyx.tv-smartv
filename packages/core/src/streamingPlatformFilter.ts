@@ -6,11 +6,29 @@ export interface StreamingPlatformSpec {
   readonly studioContainsTokens: readonly string[];
   readonly excludedStudioTokens: readonly string[];
   readonly tagNames: readonly string[];
+  readonly extraContainsPhrases?: readonly string[];
 }
 
 export type ServerStudioEntry =
   | { id: string; name: string }
   | readonly [string, string];
+
+export type ServerContainerEntry = ServerStudioEntry;
+
+export interface PlatformAggregationSources<T> {
+  readonly studioItems?: readonly T[];
+  readonly tagItems?: readonly T[];
+  readonly boxSetItems?: readonly T[];
+  readonly userViewItems?: readonly T[];
+  readonly searchTermItems?: readonly T[];
+}
+
+export interface PlatformAggregatableItem {
+  readonly Id?: string;
+  readonly id?: string;
+  readonly Name?: string;
+  readonly name?: string;
+}
 
 const netflixSpec: StreamingPlatformSpec = {
   id: 'netflix',
@@ -243,7 +261,94 @@ function normalize(value: string): string {
 }
 
 function isAsciiOrUnicodeLetterOrDigit(ch: string): boolean {
-  return /^[a-z0-9]$/i.test(ch);
+  return /^[a-z0-9\u00C0-\u024F\u1E00-\u1EFF]$/i.test(ch);
+}
+
+const AMBIGUOUS_SINGLE_WORD_TOKENS: ReadonlySet<string> = new Set([
+  'max',
+  'amazon',
+  'apple',
+  'prime',
+]);
+
+const EXTRA_PLATFORM_CONTAINS_PHRASES: Readonly<Record<string, readonly string[]>> = {
+  prime: [
+    'amazon original',
+    'amazon originals',
+    'amazon studios',
+    'amazon mgm',
+    'prime original',
+    'prime originals',
+  ],
+  apple: ['apple originals'],
+};
+
+function matchesPlatformTokenizedName(
+  spec: StreamingPlatformSpec,
+  rawName: string,
+): boolean {
+  const normalized = normalize(rawName);
+  if (normalized.length === 0) return false;
+  if (
+    spec.excludedStudioTokens.some(
+      (token) => normalized.indexOf(normalize(token)) >= 0,
+    )
+  ) {
+    return false;
+  }
+
+  const exactMatch =
+    normalize(spec.displayLabel) === normalized ||
+    spec.tagNames.some((tag) => normalize(tag) === normalized) ||
+    spec.queryAliases.some((alias) => normalize(alias) === normalized) ||
+    spec.exactStudioNames.some((exact) => normalize(exact) === normalized);
+  if (exactMatch) return true;
+
+  const wholePhraseTokens = new Set<string>();
+  for (let i = 0; i < spec.studioContainsTokens.length; i += 1) {
+    const token = normalize(spec.studioContainsTokens[i]!);
+    if (token.length > 0 && !AMBIGUOUS_SINGLE_WORD_TOKENS.has(token)) {
+      wholePhraseTokens.add(token);
+    }
+  }
+  for (let i = 0; i < spec.queryAliases.length; i += 1) {
+    const alias = normalize(spec.queryAliases[i]!);
+    if (alias.length >= 4 && !AMBIGUOUS_SINGLE_WORD_TOKENS.has(alias)) {
+      wholePhraseTokens.add(alias);
+    }
+  }
+  const extraPhrases =
+    spec.extraContainsPhrases ?? EXTRA_PLATFORM_CONTAINS_PHRASES[spec.id] ?? [];
+  for (let i = 0; i < extraPhrases.length; i += 1) {
+    const phrase = normalize(extraPhrases[i]!);
+    if (phrase.length > 0) {
+      wholePhraseTokens.add(phrase);
+    }
+  }
+
+  let matched = false;
+  wholePhraseTokens.forEach((token) => {
+    if (!matched && containsWholePhrase(normalized, token)) {
+      matched = true;
+    }
+  });
+  return matched;
+}
+
+function readEntryPair(entry: ServerStudioEntry): { id: string; name: string } {
+  if (Array.isArray(entry)) {
+    return { id: String(entry[0] ?? ''), name: String(entry[1] ?? '') };
+  }
+  const obj = entry as { id: string; name: string };
+  return { id: obj.id, name: obj.name };
+}
+
+function readItemId(item: PlatformAggregatableItem): string {
+  return item.Id ?? item.id ?? '';
+}
+
+function readItemName(item: PlatformAggregatableItem): string {
+  return item.Name ?? item.name ?? '';
 }
 
 /**
@@ -319,14 +424,102 @@ export const StreamingPlatformCatalog = {
     const ids: string[] = [];
     for (let i = 0; i < serverStudios.length; i += 1) {
       const entry = serverStudios[i]!;
-      const id = Array.isArray(entry) ? entry[0] : (entry as { id: string; name: string }).id;
-      const name = Array.isArray(entry) ? entry[1] : (entry as { id: string; name: string }).name;
-      if (StreamingPlatformCatalog.matchesStudioName(spec, name) && !seen.has(id)) {
+      const { id, name } = readEntryPair(entry);
+      if (id && StreamingPlatformCatalog.matchesStudioName(spec, name) && !seen.has(id)) {
         seen.add(id);
         ids.push(id);
       }
     }
     return ids;
+  },
+
+  matchTagNames(
+    spec: StreamingPlatformSpec,
+    serverTags: readonly string[],
+  ): string[] {
+    const seen = new Set<string>();
+    const matched: string[] = [];
+    for (let i = 0; i < serverTags.length; i += 1) {
+      const tag = serverTags[i];
+      if (tag && matchesPlatformTokenizedName(spec, tag) && !seen.has(tag)) {
+        seen.add(tag);
+        matched.push(tag);
+      }
+    }
+    return matched;
+  },
+
+  matchesContainerName(spec: StreamingPlatformSpec, containerName: string): boolean {
+    return matchesPlatformTokenizedName(spec, containerName);
+  },
+
+  matchContainerIds(
+    spec: StreamingPlatformSpec,
+    containers: readonly ServerContainerEntry[],
+  ): string[] {
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    for (let i = 0; i < containers.length; i += 1) {
+      const entry = containers[i]!;
+      const { id, name } = readEntryPair(entry);
+      if (id && matchesPlatformTokenizedName(spec, name) && !seen.has(id)) {
+        seen.add(id);
+        ids.push(id);
+      }
+    }
+    return ids;
+  },
+
+  getTagQueryCandidates(spec: StreamingPlatformSpec): string[] {
+    const seen = new Set<string>();
+    const candidates: string[] = [];
+    const extra =
+      spec.extraContainsPhrases ?? EXTRA_PLATFORM_CONTAINS_PHRASES[spec.id] ?? [];
+    const rawList = [...spec.tagNames, spec.displayLabel, ...extra];
+    for (let i = 0; i < rawList.length; i += 1) {
+      const tag = rawList[i]?.trim();
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        candidates.push(tag);
+      }
+    }
+    return candidates;
+  },
+
+  aggregatePlatformItems<T extends PlatformAggregatableItem>(
+    sources: PlatformAggregationSources<T> | readonly (readonly T[])[],
+  ): T[] {
+    const lists: readonly (readonly T[])[] = Array.isArray(sources)
+      ? sources
+      : [
+          (sources as PlatformAggregationSources<T>).studioItems ?? [],
+          (sources as PlatformAggregationSources<T>).tagItems ?? [],
+          (sources as PlatformAggregationSources<T>).boxSetItems ?? [],
+          (sources as PlatformAggregationSources<T>).userViewItems ?? [],
+          (sources as PlatformAggregationSources<T>).searchTermItems ?? [],
+        ];
+
+    const seen = new Set<string>();
+    const merged: T[] = [];
+    for (let i = 0; i < lists.length; i += 1) {
+      const list = lists[i];
+      if (!list) continue;
+      for (let j = 0; j < list.length; j += 1) {
+        const item = list[j];
+        if (!item) continue;
+        const id = readItemId(item);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        merged.push(item);
+      }
+    }
+
+    merged.sort((a, b) =>
+      readItemName(a)
+        .toLowerCase()
+        .localeCompare(readItemName(b).toLowerCase()),
+    );
+    return merged;
   },
 };
 
@@ -334,3 +527,8 @@ export const findPlatformById = StreamingPlatformCatalog.findById;
 export const findPlatformByQuery = StreamingPlatformCatalog.findByQuery;
 export const matchesStudioName = StreamingPlatformCatalog.matchesStudioName;
 export const matchStudioIds = StreamingPlatformCatalog.matchStudioIds;
+export const matchTagNames = StreamingPlatformCatalog.matchTagNames;
+export const matchesContainerName = StreamingPlatformCatalog.matchesContainerName;
+export const matchContainerIds = StreamingPlatformCatalog.matchContainerIds;
+export const getTagQueryCandidates = StreamingPlatformCatalog.getTagQueryCandidates;
+export const aggregatePlatformItems = StreamingPlatformCatalog.aggregatePlatformItems;

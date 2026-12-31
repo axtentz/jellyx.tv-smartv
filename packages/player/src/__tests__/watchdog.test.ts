@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WATCHDOG_CONSTANTS } from '@jellyx/core';
-import { BufferingWatchdog } from '../watchdog';
+import {
+  BufferingWatchdog,
+  LIVE_RECONNECT_BACKOFF_MS,
+  MAX_LIVE_RECONNECT_ATTEMPTS,
+} from '../watchdog';
 
 describe('BufferingWatchdog', () => {
   beforeEach(() => {
@@ -20,13 +24,15 @@ describe('BufferingWatchdog', () => {
     expect(live.slowFillMs).toBe(WATCHDOG_CONSTANTS.liveSlowFillMs);
     expect(vod.stallMs).toBe(WATCHDOG_CONSTANTS.vodStallMs);
     expect(vod.slowFillMs).toBe(WATCHDOG_CONSTANTS.vodSlowFillMs);
-    expect(live.stallMs).toBe(8000);
+    expect(live.stallMs).toBe(10000);
     expect(live.slowFillMs).toBe(18000);
     expect(vod.stallMs).toBe(18000);
     expect(vod.slowFillMs).toBe(26000);
+    expect(LIVE_RECONNECT_BACKOFF_MS).toEqual([1000, 2500, 5000]);
+    expect(MAX_LIVE_RECONNECT_ATTEMPTS).toBe(3);
   });
 
-  it('triggers LIVE_STALL_8S at 8000 ms when bufferedAheadMs <= 500', () => {
+  it('triggers LIVE_STALL_8S at 10000 ms when bufferedAheadMs <= 500', () => {
     const watchdog = new BufferingWatchdog();
     const onTimeout = vi.fn();
 
@@ -36,7 +42,7 @@ describe('BufferingWatchdog', () => {
       onTimeout,
     });
 
-    vi.advanceTimersByTime(7999);
+    vi.advanceTimersByTime(9999);
     expect(onTimeout).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);
@@ -44,7 +50,7 @@ describe('BufferingWatchdog', () => {
     expect(onTimeout).toHaveBeenCalledWith({
       kind: 'STALL',
       reason: 'LIVE_STALL_8S',
-      elapsedMs: 8000,
+      elapsedMs: 10000,
       bufferedAheadMs: 250,
       isLiveTv: true,
     });
@@ -60,11 +66,11 @@ describe('BufferingWatchdog', () => {
       onTimeout,
     });
 
-    vi.advanceTimersByTime(8000);
+    vi.advanceTimersByTime(10000);
     expect(onTimeout).not.toHaveBeenCalled();
     expect(watchdog.isRunning()).toBe(true);
 
-    vi.advanceTimersByTime(9999);
+    vi.advanceTimersByTime(7999);
     expect(onTimeout).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(1);

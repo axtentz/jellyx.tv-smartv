@@ -1,5 +1,5 @@
 {
-  "version": "0.1.7",
+  "version": "0.1.8",
   "smartSource": {
     "uhdMinWidth": 3800,
     "highEndMinRamMb": 3500,
@@ -44,10 +44,10 @@
     "minIntroDurationMs": 15000,
     "maxIntroDurationMs": 180000,
     "defaultOutroFallbackMs": 120000,
-    "tvNextEpisodeFallbackSec": 30
+    "tvNextEpisodeFallbackSec": 10
   },
   "watchdog": {
-    "liveStallMs": 8000,
+    "liveStallMs": 10000,
     "liveSlowFillMs": 18000,
     "vodStallMs": 18000,
     "vodSlowFillMs": 26000,

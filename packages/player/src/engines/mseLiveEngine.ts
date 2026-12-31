@@ -12,9 +12,12 @@ import {
   buildBaseTelemetry,
   createEngineError,
   EngineEventBus,
+  mapJellyxStreamsToTracks,
 } from './baseEngine';
 import {
   computeBufferedAheadMs,
+  isPlayAbortError,
+  isPlayAutoplayOrAbortError,
   type VideoElementLike,
 } from './nativeVideoEngine';
 
@@ -67,6 +70,16 @@ export interface MseDriver {
   swapAudioCodec?(): void;
   selectAudioTrack?(trackIndex: number): void;
   selectSubtitleTrack?(trackIndex: number): void;
+  getRuntimeStats?: () => {
+    bandwidthEstimateBps?: number | null;
+    liveLatencySec?: number | null;
+    currentLevelBitrateBps?: number | null;
+    videoCodec?: string | null;
+    audioCodec?: string | null;
+    width?: number | null;
+    height?: number | null;
+    fps?: number | null;
+  };
   destroy(): Promise<void> | void;
 }
 
@@ -105,6 +118,7 @@ export class MseLiveEngine implements PlayerEngineAdapter {
   private networkRecoveryAttempts = 0;
   private mediaRecoveryAttempts = 0;
   private discontinuityCount = 0;
+  private wantPlay = false;
   private destroyed = false;
   private boundListeners: Array<{ type: string; fn: (event?: unknown) => void }> = [];
 
@@ -137,12 +151,70 @@ export class MseLiveEngine implements PlayerEngineAdapter {
     this.boundListeners.push({ type, fn });
   }
 
+  private async ensurePlaybackStarted(): Promise<void> {
+    if (!this.wantPlay || this.destroyed) return;
+    if (this.video.buffered && this.video.buffered.length > 0) {
+      try {
+        const bufStart = this.video.buffered.start(0);
+        const bufEnd = this.video.buffered.end(this.video.buffered.length - 1);
+        if (
+          Number.isFinite(bufStart) &&
+          Number.isFinite(bufEnd) &&
+          this.video.currentTime < bufStart
+        ) {
+          this.video.currentTime = Math.min(bufEnd, bufStart + 0.05);
+        }
+      } catch {
+        // Ignore out-of-range TimeRanges access
+      }
+    }
+    if (this.video.paused) {
+      try {
+        const res = this.video.play();
+        if (res && typeof (res as Promise<void>).then === 'function') {
+          await res;
+        }
+        this.setState('PLAYING');
+      } catch (err) {
+        if (!isPlayAutoplayOrAbortError(err)) {
+          throw err;
+        }
+        if (isPlayAbortError(err)) {
+          return;
+        }
+        try {
+          this.video.muted = true;
+          const mutedRes = this.video.play();
+          if (mutedRes && typeof (mutedRes as Promise<void>).then === 'function') {
+            await mutedRes;
+          }
+          this.setState('PLAYING');
+        } catch (mutedErr) {
+          if (isPlayAutoplayOrAbortError(mutedErr)) {
+            this.setState('PAUSED');
+            return;
+          }
+          throw mutedErr;
+        }
+      }
+    }
+  }
+
   private attachVideoEvents(): void {
+    this.addVideoListener('loadedmetadata', () => {
+      void this.ensurePlaybackStarted();
+    });
+
+    this.addVideoListener('loadeddata', () => {
+      void this.ensurePlaybackStarted();
+    });
+
     this.addVideoListener('canplay', () => {
       if (this.state === 'LOADING' || this.state === 'BUFFERING') {
         this.bus.emit({ type: 'buffering', isBuffering: false });
         this.setState(this.video.paused ? 'READY' : 'PLAYING');
       }
+      void this.ensurePlaybackStarted();
     });
 
     this.addVideoListener('playing', () => {
@@ -248,6 +320,24 @@ export class MseLiveEngine implements PlayerEngineAdapter {
     }
   }
 
+  private populateTracksFromSourceIfEmpty(): void {
+    if (this.tracks.length > 0 || !this.currentRequest?.source) return;
+    const mapped = mapJellyxStreamsToTracks(this.currentRequest.source);
+    const externalSubtitles = this.currentRequest.externalSubtitles;
+    if (externalSubtitles && externalSubtitles.length > 0) {
+      for (let i = 0; i < externalSubtitles.length; i += 1) {
+        const ext = externalSubtitles[i]!;
+        if (!mapped.some((t) => t.id === ext.id)) {
+          mapped.push(ext);
+        }
+      }
+    }
+    if (mapped.length > 0) {
+      this.tracks = mapped;
+      this.bus.emit({ type: 'tracksChange', tracks: this.tracks.slice() });
+    }
+  }
+
   getDiscontinuityCount(): number {
     return this.discontinuityCount;
   }
@@ -283,10 +373,13 @@ export class MseLiveEngine implements PlayerEngineAdapter {
           if (tracks && tracks.length > 0) {
             this.tracks = tracks.slice();
             this.bus.emit({ type: 'tracksChange', tracks: this.tracks });
+          } else {
+            this.populateTracksFromSourceIfEmpty();
           }
           if (this.state === 'LOADING') {
             this.setState('READY');
           }
+          void this.ensurePlaybackStarted();
         },
         onTracksUpdated: (tracks) => {
           this.tracks = tracks.slice();
@@ -312,7 +405,9 @@ export class MseLiveEngine implements PlayerEngineAdapter {
     });
 
     this.driver = driver;
+    this.populateTracksFromSourceIfEmpty();
     await driver.load(request.url);
+    this.populateTracksFromSourceIfEmpty();
     if (!request.isLiveTv && request.startPositionMs > 0) {
       this.video.currentTime = request.startPositionMs / 1000;
     }
@@ -320,19 +415,45 @@ export class MseLiveEngine implements PlayerEngineAdapter {
 
   async play(): Promise<void> {
     if (this.destroyed) return;
-    const res = this.video.play();
-    if (res && typeof (res as Promise<void>).then === 'function') {
-      await res;
+    this.wantPlay = true;
+    try {
+      const res = this.video.play();
+      if (res && typeof (res as Promise<void>).then === 'function') {
+        await res;
+      }
+      this.setState('PLAYING');
+    } catch (err) {
+      if (!isPlayAutoplayOrAbortError(err)) {
+        throw err;
+      }
+      if (isPlayAbortError(err)) {
+        return;
+      }
+      try {
+        this.video.muted = true;
+        const mutedRes = this.video.play();
+        if (mutedRes && typeof (mutedRes as Promise<void>).then === 'function') {
+          await mutedRes;
+        }
+        this.setState('PLAYING');
+      } catch (mutedErr) {
+        if (isPlayAutoplayOrAbortError(mutedErr)) {
+          this.setState('PAUSED');
+          return;
+        }
+        throw mutedErr;
+      }
     }
-    this.setState('PLAYING');
   }
 
   pause(): void {
+    this.wantPlay = false;
     this.video.pause();
     this.setState('PAUSED');
   }
 
   async stop(): Promise<void> {
+    this.wantPlay = false;
     await this.destroyDriver();
     this.teardownVideo();
     this.setState('IDLE');
@@ -383,18 +504,57 @@ export class MseLiveEngine implements PlayerEngineAdapter {
   }
 
   getTelemetry(): PlayerTelemetry {
+    const w = this.video.videoWidth ?? 0;
+    const h = this.video.videoHeight ?? 0;
+    if (w > 0 && h > 0) {
+      this.telemetry.resolution = `${w}x${h}`;
+    }
+
     let droppedFrames = 0;
+    let decodedFrames = 0;
     if (typeof this.video.getVideoPlaybackQuality === 'function') {
       try {
-        droppedFrames = this.video.getVideoPlaybackQuality().droppedVideoFrames ?? 0;
+        const quality = this.video.getVideoPlaybackQuality();
+        droppedFrames = quality?.droppedVideoFrames ?? 0;
+        decodedFrames = quality?.totalVideoFrames ?? 0;
       } catch {
         droppedFrames = 0;
+        decodedFrames = 0;
       }
     }
+
+    const stats = this.driver?.getRuntimeStats?.();
+    const audioStream = this.currentRequest?.source?.mediaStreams?.find(
+      (s) => s.type === 'AUDIO',
+    );
+
+    const resolution =
+      w > 0 && h > 0
+        ? `${w}x${h}`
+        : stats?.width && stats?.height
+          ? `${stats.width}x${stats.height}`
+          : this.telemetry.resolution;
+
     return {
       ...this.telemetry,
+      resolution,
+      codec: stats?.videoCodec ?? this.telemetry.codec,
+      audioCodec:
+        stats?.audioCodec ?? this.telemetry.audioCodec ?? audioStream?.codec ?? null,
+      audioChannels:
+        this.telemetry.audioChannels ?? audioStream?.channels ?? null,
+      container:
+        this.telemetry.container ?? this.currentRequest?.source?.container ?? null,
+      videoBitrateBps:
+        stats?.currentLevelBitrateBps ?? this.telemetry.videoBitrateBps,
+      bandwidthEstimateBps:
+        stats?.bandwidthEstimateBps ?? this.telemetry.bandwidthEstimateBps ?? null,
+      liveLatencySec:
+        stats?.liveLatencySec ?? this.telemetry.liveLatencySec ?? null,
+      fps: stats?.fps ?? this.telemetry.fps ?? null,
       bufferAheadSec: Math.round((this.getBufferedAheadMs() / 1000) * 10) / 10,
       droppedFrames,
+      decodedFrames,
     };
   }
 
@@ -427,6 +587,7 @@ export class MseLiveEngine implements PlayerEngineAdapter {
 
   async destroy(): Promise<void> {
     if (this.destroyed) return;
+    this.wantPlay = false;
     this.destroyed = true;
     for (let i = 0; i < this.boundListeners.length; i += 1) {
       const entry = this.boundListeners[i];

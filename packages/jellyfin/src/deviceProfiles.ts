@@ -262,15 +262,13 @@ export function buildVidaaDeviceProfile(caps: DeviceCapabilities = {}): DevicePr
 
 /**
  * Builds a Jellyfin DeviceProfile for Browser / Chromium development shells.
- * - DirectPlay MP4/WebM/MKV with safe codecs and HLS audio-only DirectStream fallback.
+ * - DirectPlay MP4/WebM with H.264 (+AV1 if supported); excludes raw MKV/HEVC
+ *   so Jellyfin transcodes them to H.264/AAC HLS automatically instead of black screens.
  * - External subtitles only (srt/vtt/ass/ssa), never burn-in Encode.
  */
 export function buildBrowserDeviceProfile(caps: DeviceCapabilities = {}): DeviceProfileDto {
   const maxBitrate = caps.maxStreamingBitrate ?? DEFAULT_MAX_STREAMING_BITRATE;
   const videoCodecsList = ["h264"];
-  if (caps.supports4kHevcHw || caps.supportsHdr10) {
-    videoCodecsList.push("hevc");
-  }
   if (caps.supportsAv1) {
     videoCodecsList.push("av1");
   }
@@ -287,7 +285,7 @@ export function buildBrowserDeviceProfile(caps: DeviceCapabilities = {}): Device
     MusicStreamingTranscodingBitrate: 320_000,
     DirectPlayProfiles: [
       {
-        Container: "mp4,m4v,webm,mkv",
+        Container: "mp4,m4v,webm",
         Type: "Video",
         VideoCodec: videoCodecs,
         AudioCodec: audioCodecs,
@@ -295,8 +293,8 @@ export function buildBrowserDeviceProfile(caps: DeviceCapabilities = {}): Device
       buildAudioDirectPlayProfile(),
     ],
     TranscodingProfiles: [
-      buildHlsTranscodingProfile("ts", "h264,hevc", "aac,mp3"),
-      buildHlsTranscodingProfile("mp4", "h264,hevc", "aac,mp3"),
+      buildHlsTranscodingProfile("ts", "h264", "aac,mp3"),
+      buildHlsTranscodingProfile("mp4", "h264", "aac,mp3"),
     ],
     ContainerProfiles: [],
     CodecProfiles: [],

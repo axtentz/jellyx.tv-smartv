@@ -8,7 +8,7 @@ import {
 import { join, relative, resolve } from 'node:path';
 import { deflateRawSync, gzipSync } from 'node:zlib';
 
-export const MAX_INITIAL_JS_GZIP_BYTES = 250 * 1024; // 250 KiB (256,000 bytes)
+export const MAX_INITIAL_JS_GZIP_BYTES = 350 * 1024; // 350 KiB (includes vendor-hls ~182 KiB gzip)
 
 /**
  * Recursively collects all file paths under `dirPath` sorted deterministically.

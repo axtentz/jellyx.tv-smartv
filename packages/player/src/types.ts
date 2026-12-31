@@ -69,6 +69,13 @@ export interface PlayerTelemetry {
   bufferAheadSec: number;
   droppedFrames: number;
   isLiveTv: boolean;
+  audioCodec?: string | null;
+  audioChannels?: number | null;
+  decodedFrames?: number;
+  bandwidthEstimateBps?: number | null;
+  liveLatencySec?: number | null;
+  fps?: number | null;
+  container?: string | null;
 }
 
 /**

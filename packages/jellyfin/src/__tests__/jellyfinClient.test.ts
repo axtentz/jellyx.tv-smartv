@@ -103,7 +103,7 @@ describe("JellyfinClient", () => {
     expect(client.getUserId()).toBe("usr-2");
   });
 
-  it("builds RAM-aware Webp image URLs and DirectStream URLs", () => {
+  it("builds RAM-aware image URLs with maxWidth, optional format, Backdrop/0, and DirectStream URLs", () => {
     const lowClient = new JellyfinClient({
       baseUrl: "https://media.jellyx.test",
       accessToken: "tok-1",
@@ -113,10 +113,16 @@ describe("JellyfinClient", () => {
       ramTier: "LOW",
     });
     expect(lowClient.getImageUrl("item-1", { tag: "t9" })).toBe(
-      "https://media.jellyx.test/Items/item-1/Images/Primary?fillWidth=260&quality=80&format=Webp&tag=t9"
+      "https://media.jellyx.test/Items/item-1/Images/Primary?maxWidth=260&quality=80&tag=t9"
     );
-    expect(lowClient.getImageUrl("item-1", { ramTier: "HIGH" })).toBe(
-      "https://media.jellyx.test/Items/item-1/Images/Primary?fillWidth=420&quality=90&format=Webp"
+    expect(lowClient.getImageUrl("item-1", { ramTier: "HIGH", format: "Webp" })).toBe(
+      "https://media.jellyx.test/Items/item-1/Images/Primary?maxWidth=420&quality=90&format=Webp"
+    );
+    expect(lowClient.getImageUrl("item-1", { imageType: "Backdrop", fillWidth: 1280 })).toBe(
+      "https://media.jellyx.test/Items/item-1/Images/Backdrop/0?maxWidth=1280&quality=80"
+    );
+    expect(lowClient.getImageUrl("item-1", { imageType: "Primary", maxWidth: 600, fillWidth: 300 })).toBe(
+      "https://media.jellyx.test/Items/item-1/Images/Primary?maxWidth=600&quality=80"
     );
     expect(lowClient.getDirectStreamUrl("item-1", "src-1")).toBe(
       "https://media.jellyx.test/Videos/item-1/stream?Static=true&MediaSourceId=src-1&api_key=tok-1"
@@ -332,7 +338,7 @@ describe("JellyfinClient", () => {
     await client.joinSyncPlayGroup("grp-1");
     await client.leaveSyncPlayGroup();
 
-    expect(requests.some((r) => r.url.includes("/LiveTv/LiveStreams/Close?liveStreamId=live-stream-1"))).toBe(true);
+    expect(requests.some((r) => r.url.includes("/LiveStreams/Close?liveStreamId=live-stream-1"))).toBe(true);
     expect(requests.some((r) => r.url.endsWith("/Sessions/Playing"))).toBe(true);
     expect(requests.some((r) => r.url.endsWith("/Sessions/Playing/Progress"))).toBe(true);
     expect(requests.some((r) => r.url.endsWith("/Sessions/Playing/Stopped"))).toBe(true);
@@ -373,5 +379,161 @@ describe("JellyfinClient", () => {
     client.setAuth(undefined);
     expect(client.getAccessToken()).toBeUndefined();
     expect(client.getUserId()).toBeUndefined();
+  });
+
+  it("does not invoke unauthorizedHandler on wrong-password 401 during authenticateByName", async () => {
+    const onUnauthorized = vi.fn();
+    const client = new JellyfinClient({
+      baseUrl: "https://media.jellyx.test",
+      deviceName: "TV",
+      deviceId: "d1",
+      fetchFn: async () =>
+        new Response("Invalid username or password", {
+          status: 401,
+          statusText: "Unauthorized",
+        }),
+    });
+    client.setUnauthorizedHandler(onUnauthorized);
+
+    await expect(client.authenticateByName("Axel", "wrong-pass")).rejects.toBeInstanceOf(
+      JellyfinHttpError
+    );
+    expect(onUnauthorized).not.toHaveBeenCalled();
+  });
+
+  it("supports Ola 2 methods: getSuggestions, getFavoriteItems, getPerson, getPersonItems, getLiveTvChannel, and paginated getStudios", async () => {
+    const studioCalls: string[] = [];
+    const requestedUrls: string[] = [];
+
+    const fetchMock: HttpFetchFn = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes("/Users/usr-1/Suggestions")) {
+        return jsonResponse({ Items: [{ Id: "sug-1", Name: "Suggested Movie", Type: "Movie" }] });
+      }
+      if (url.includes("/Users/usr-1/Items/person-42")) {
+        return jsonResponse({ Id: "person-42", Name: "Keanu Reeves", Type: "Person" });
+      }
+      if (url.includes("/Users/usr-1/Items?")) {
+        if (url.includes("Filters=IsFavorite")) {
+          return jsonResponse({ Items: [{ Id: "fav-1", Name: "Favorite Series", Type: "Series" }] });
+        }
+        if (url.includes("PersonIds=person-42")) {
+          return jsonResponse({ Items: [{ Id: "mov-matrix", Name: "The Matrix", Type: "Movie" }] });
+        }
+      }
+      if (url.includes("/LiveTv/Channels/ch-77")) {
+        return jsonResponse({
+          Id: "ch-77",
+          Name: "Channel 77",
+          Type: "TvChannel",
+          ChannelNumber: "77",
+        });
+      }
+      if (url.includes("/Studios")) {
+        studioCalls.push(url);
+        if (url.includes("StartIndex=0")) {
+          return jsonResponse({
+            Items: [
+              { Id: "st-1", Name: "Netflix", Type: "Studio" },
+              { Id: "st-2", Name: "HBO", Type: "Studio" },
+            ],
+            TotalRecordCount: 3,
+          });
+        }
+        if (url.includes("StartIndex=2")) {
+          return jsonResponse({
+            Items: [{ Id: "st-3", Name: "Disney+", Type: "Studio" }],
+            TotalRecordCount: 3,
+          });
+        }
+        if (url.includes("StartIndex=10")) {
+          return jsonResponse({
+            Items: [{ Id: "st-single", Name: "Single Page", Type: "Studio" }],
+            TotalRecordCount: 20,
+          });
+        }
+      }
+      return jsonResponse({}, 404);
+    };
+
+    const client = new JellyfinClient({
+      baseUrl: "https://media.jellyx.test",
+      accessToken: "tok",
+      userId: "usr-1",
+      deviceName: "TV",
+      deviceId: "d1",
+      fetchFn: fetchMock,
+    });
+
+    const suggestions = await client.getSuggestions({ limit: 6 });
+    expect(suggestions.map((s) => s.Id)).toEqual(["sug-1"]);
+    expect(requestedUrls.some((u) => u.includes("/Users/usr-1/Suggestions?Limit=6"))).toBe(true);
+
+    const favorites = await client.getFavoriteItems();
+    expect(favorites.map((f) => f.Id)).toEqual(["fav-1"]);
+
+    const person = await client.getPerson("person-42");
+    expect(person.Name).toBe("Keanu Reeves");
+
+    const personItems = await client.getPersonItems("person-42");
+    expect(personItems.map((i) => i.Id)).toEqual(["mov-matrix"]);
+
+    const channel = await client.getLiveTvChannel("ch-77");
+    expect(channel.Id).toBe("ch-77");
+    expect(channel.ChannelNumber).toBe("77");
+
+    const allStudios = await client.getStudios();
+    expect(allStudios.map((s) => s.Id)).toEqual(["st-1", "st-2", "st-3"]);
+    expect(studioCalls).toHaveLength(2);
+
+    const singlePageStudios = await client.getStudios({ startIndex: 10, limit: 5 });
+    expect(singlePageStudios.map((s) => s.Id)).toEqual(["st-single"]);
+  });
+
+  it("includes ProviderIds by default in getItemsByFilter and fetches query filters with Legacy fallback", async () => {
+    const urls: string[] = [];
+    let failPrimaryFilters = false;
+    const fetchMock: HttpFetchFn = async (url) => {
+      urls.push(url);
+      if (url.includes("/Items/Filters/Legacy")) {
+        return jsonResponse({ Genres: ["Action"], Years: [2024] });
+      }
+      if (url.includes("/Items/Filters")) {
+        if (failPrimaryFilters) {
+          return new Response("Not Found", { status: 404, statusText: "Not Found" });
+        }
+        return jsonResponse({
+          Genres: ["Sci-Fi", "Drama"],
+          Tags: ["4K"],
+          OfficialRatings: ["PG-13"],
+          Years: [2025, 2026],
+        });
+      }
+      return jsonResponse({ Items: [] });
+    };
+
+    const client = new JellyfinClient({
+      baseUrl: "https://media.jellyx.test",
+      accessToken: "tok",
+      userId: "usr-1",
+      deviceName: "TV",
+      deviceId: "d1",
+      fetchFn: fetchMock,
+    });
+
+    await client.getItemsByFilter({ genres: ["Sci-Fi"], recursive: true });
+    expect(urls[0]).toContain("Fields=ProviderIds");
+
+    await client.getItemsByFilter({ fields: ["Overview"], recursive: true });
+    expect(urls[1]).toContain("Fields=Overview%2CProviderIds");
+
+    const primaryFilters = await client.getQueryFilters("lib-movies");
+    expect(primaryFilters.Genres).toEqual(["Sci-Fi", "Drama"]);
+    expect(urls[2]).toContain("/Items/Filters?UserId=usr-1&ParentId=lib-movies");
+
+    failPrimaryFilters = true;
+    const legacyFilters = await client.getQueryFilters("lib-movies");
+    expect(legacyFilters.Genres).toEqual(["Action"]);
+    expect(legacyFilters.Years).toEqual([2024]);
   });
 });

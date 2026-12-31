@@ -8,8 +8,10 @@ export interface NavRect {
 }
 
 export interface SpatialDomElementLike {
+  readonly tagName?: string;
   getBoundingClientRect?: () => NavRect;
   focus?: (options?: { preventScroll?: boolean }) => void;
+  blur?: () => void;
   scrollIntoView?: (options?: {
     block?: 'start' | 'center' | 'end' | 'nearest';
     inline?: 'start' | 'center' | 'end' | 'nearest';
@@ -63,6 +65,14 @@ function isEntryDisabled(entry: FocusableEntry): boolean {
     return entry.disabled();
   }
   return entry.disabled === true;
+}
+
+function isInputOrTextarea(element: SpatialDomElementLike | null | undefined): boolean {
+  if (!element || typeof element !== 'object') return false;
+  const tagName = (element as { tagName?: unknown }).tagName;
+  if (typeof tagName !== 'string') return false;
+  const upper = tagName.toUpperCase();
+  return upper === 'INPUT' || upper === 'TEXTAREA';
 }
 
 function centerX(r: NavRect): number {
@@ -289,6 +299,13 @@ export class SpatialNavigationEngine {
     if (prevId !== id) {
       if (prevId) {
         const prevEntry = this.entries.get(prevId);
+        if (options.syncDom !== false && isInputOrTextarea(prevEntry?.element)) {
+          try {
+            prevEntry?.element?.blur?.();
+          } catch {
+            // Ignore blur errors in virtual/headless DOM
+          }
+        }
         prevEntry?.onBlur?.();
       }
       this.focusedId = id;
@@ -302,7 +319,7 @@ export class SpatialNavigationEngine {
     }
 
     if (options.syncDom !== false && entry.element) {
-      if (typeof entry.element.focus === 'function') {
+      if (!isInputOrTextarea(entry.element) && typeof entry.element.focus === 'function') {
         try {
           entry.element.focus({ preventScroll: true });
         } catch {
@@ -451,11 +468,20 @@ export class SpatialNavigationEngine {
     if (!this.focusedId) return false;
     const entry = this.entries.get(this.focusedId);
     if (!entry || !this.isEligible(entry)) return false;
+
+    const isInput = isInputOrTextarea(entry.element);
+    if (isInput && typeof entry.element?.focus === 'function') {
+      try {
+        entry.element.focus({ preventScroll: true });
+      } catch {
+        // Ignore focus errors in virtual/headless DOM
+      }
+    }
     if (entry.onSelect) {
       entry.onSelect();
       return true;
     }
-    return false;
+    return isInput;
   }
 
   subscribe(listener: (focusedId: string | null) => void): () => void {

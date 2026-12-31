@@ -18,6 +18,7 @@ import type {
   PlaybackProgressInfoDto,
   PlaybackStartInfoDto,
   PlaybackStopInfoDto,
+  QueryFiltersDto,
   QuickConnectResult,
   RamTier,
   SegmentType,
@@ -27,6 +28,8 @@ import type {
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const LIVE_TV_PROGRAM_CHUNK_SIZE = 40;
+const STUDIOS_DEFAULT_PAGE_SIZE = 200;
+const STUDIOS_MAX_PAGES = 25;
 const TICKS_PER_MS = 10_000;
 
 export class JellyfinHttpError extends Error {
@@ -117,6 +120,7 @@ export interface ImageUrlOptions {
   imageType?: "Primary" | "Backdrop" | "Thumb" | "Logo" | "Banner" | string;
   tag?: string;
   ramTier?: RamTier;
+  maxWidth?: number;
   fillWidth?: number;
   fillHeight?: number;
   quality?: number;
@@ -303,6 +307,7 @@ export class JellyfinClient {
       timeoutMs?: number;
       baseUrlOverride?: string;
       allowEmptyResponse?: boolean;
+      skipUnauthorizedHandler?: boolean;
     } = {}
   ): Promise<T> {
     const base = this.requireBaseUrl(options.baseUrlOverride);
@@ -351,7 +356,7 @@ export class JellyfinClient {
           url,
           errorBody
         );
-        if (response.status === 401) {
+        if (response.status === 401 && !options.skipUnauthorizedHandler) {
           try {
             this.unauthorizedHandler?.(httpError);
           } catch {
@@ -401,6 +406,7 @@ export class JellyfinClient {
     const result = await this.requestJson<AuthResult>("/Users/AuthenticateByName", {
       method: "POST",
       body: { Username: username, Pw: password },
+      skipUnauthorizedHandler: true,
     });
     if (result.AccessToken) {
       this.accessToken = result.AccessToken;
@@ -447,6 +453,7 @@ export class JellyfinClient {
       supportsMediaControl?: boolean;
     } = {}
   ): Promise<void> {
+    if (!this.accessToken) return;
     await this.requestVoid("/Sessions/Capabilities/Full", {
       method: "POST",
       body: {
@@ -543,14 +550,127 @@ export class JellyfinClient {
     return result.Items ?? [];
   }
 
-  async getStudios(options: { userId?: string; parentId?: string } = {}): Promise<BaseItemDto[]> {
+  async getStudios(
+    options: {
+      userId?: string;
+      parentId?: string;
+      startIndex?: number;
+      limit?: number;
+      maxPages?: number;
+    } = {}
+  ): Promise<BaseItemDto[]> {
+    const userId = this.requireUserId(options.userId);
+    const isSinglePage =
+      options.startIndex !== undefined || options.limit !== undefined;
+
+    if (isSinglePage) {
+      const query = buildQueryString({
+        UserId: userId,
+        ParentId: options.parentId,
+        StartIndex: options.startIndex,
+        Limit: options.limit,
+        EnableTotalRecordCount: true,
+      });
+      const result = await this.requestJson<ItemsQueryResult<BaseItemDto>>(
+        `/Studios${query}`
+      );
+      return result.Items ?? [];
+    }
+
+    const pageSize = STUDIOS_DEFAULT_PAGE_SIZE;
+    const maxPages = Math.max(1, options.maxPages ?? STUDIOS_MAX_PAGES);
+    const collected: BaseItemDto[] = [];
+    let startIndex = 0;
+
+    for (let page = 0; page < maxPages; page += 1) {
+      const query = buildQueryString({
+        UserId: userId,
+        ParentId: options.parentId,
+        StartIndex: startIndex,
+        Limit: pageSize,
+        EnableTotalRecordCount: true,
+      });
+      const result = await this.requestJson<ItemsQueryResult<BaseItemDto>>(
+        `/Studios${query}`
+      );
+      const items = result.Items ?? [];
+      if (items.length === 0) {
+        break;
+      }
+      for (let i = 0; i < items.length; i += 1) {
+        const item = items[i];
+        if (item) {
+          collected.push(item);
+        }
+      }
+      startIndex += items.length;
+      const total = result.TotalRecordCount;
+      if (typeof total === "number" && total >= 0) {
+        if (collected.length >= total) {
+          break;
+        }
+      } else if (items.length < pageSize) {
+        break;
+      }
+    }
+
+    return collected;
+  }
+
+  async getSuggestions(
+    options: {
+      userId?: string;
+      limit?: number;
+      type?: string[];
+      fields?: string[];
+    } = {}
+  ): Promise<BaseItemDto[]> {
     const userId = this.requireUserId(options.userId);
     const query = buildQueryString({
-      UserId: userId,
-      ParentId: options.parentId,
+      Limit: options.limit ?? 12,
+      Type: options.type ?? ["Movie", "Series"],
+      Fields: options.fields ?? ["ProviderIds", "Overview"],
     });
-    const result = await this.requestJson<ItemsQueryResult<BaseItemDto>>(`/Studios${query}`);
+    const result = await this.requestJson<ItemsQueryResult<BaseItemDto>>(
+      `/Users/${encodeURIComponent(userId)}/Suggestions${query}`
+    );
     return result.Items ?? [];
+  }
+
+  async getFavoriteItems(
+    options: {
+      userId?: string;
+      limit?: number;
+      includeItemTypes?: string[];
+      fields?: string[];
+    } = {}
+  ): Promise<BaseItemDto[]> {
+    return this.getItemsByFilter({
+      userId: options.userId,
+      filters: ["IsFavorite"],
+      includeItemTypes: options.includeItemTypes ?? ["Movie", "Series", "Episode"],
+      recursive: true,
+      limit: options.limit ?? 50,
+      fields: options.fields ?? ["ProviderIds", "Overview"],
+    });
+  }
+
+  async getPerson(personId: string, userIdOverride?: string): Promise<BaseItemDto> {
+    return this.getItem(personId, userIdOverride);
+  }
+
+  async getPersonItems(
+    personIds: string | string[],
+    options: Omit<ItemsFilterOptions, "personIds"> = {}
+  ): Promise<BaseItemDto[]> {
+    const ids = Array.isArray(personIds) ? personIds : [personIds];
+    return this.getItemsByFilter({
+      ...options,
+      personIds: ids,
+      recursive: options.recursive ?? true,
+      includeItemTypes: options.includeItemTypes ?? ["Movie", "Series"],
+      fields: options.fields ?? ["ProviderIds", "Overview"],
+    });
   }
 
   async searchItems(
@@ -568,6 +688,11 @@ export class JellyfinClient {
 
   async getItemsByFilter(filter: ItemsFilterOptions = {}): Promise<BaseItemDto[]> {
     const userId = this.requireUserId(filter.userId);
+    const fields = filter.fields
+      ? filter.fields.includes("ProviderIds")
+        ? filter.fields
+        : [...filter.fields, "ProviderIds"]
+      : ["ProviderIds"];
     const query = buildQueryString({
       ParentId: filter.parentId,
       IncludeItemTypes: filter.includeItemTypes,
@@ -583,7 +708,7 @@ export class JellyfinClient {
       StartIndex: filter.startIndex,
       Limit: filter.limit,
       Ids: filter.ids,
-      Fields: filter.fields,
+      Fields: fields,
       PersonIds: filter.personIds,
       SearchTerm: filter.searchTerm,
       MaxPremiereDate: filter.maxPremiereDate,
@@ -593,6 +718,18 @@ export class JellyfinClient {
       `/Users/${encodeURIComponent(userId)}/Items${query}`
     );
     return result.Items ?? [];
+  }
+
+  async getQueryFilters(parentId?: string): Promise<QueryFiltersDto> {
+    const query = buildQueryString({
+      UserId: this.userId,
+      ParentId: parentId,
+    });
+    try {
+      return await this.requestJson<QueryFiltersDto>(`/Items/Filters${query}`);
+    } catch {
+      return this.requestJson<QueryFiltersDto>(`/Items/Filters/Legacy${query}`);
+    }
   }
 
   async getItem(itemId: string, userIdOverride?: string): Promise<BaseItemDto> {
@@ -670,6 +807,17 @@ export class JellyfinClient {
   }
 
   // --- Live TV & EPG ---
+
+  async getLiveTvChannel(
+    channelId: string,
+    userIdOverride?: string
+  ): Promise<LiveTvChannelDto> {
+    const userId = this.requireUserId(userIdOverride);
+    const query = buildQueryString({ UserId: userId });
+    return this.requestJson<LiveTvChannelDto>(
+      `/LiveTv/Channels/${encodeURIComponent(channelId)}${query}`
+    );
+  }
 
   async getLiveTvChannels(
     options: { userId?: string; fields?: string[]; sort?: boolean } = {}
@@ -754,7 +902,7 @@ export class JellyfinClient {
 
   async closeLiveStream(liveStreamId: string): Promise<void> {
     const query = buildQueryString({ liveStreamId });
-    await this.requestVoid(`/LiveTv/LiveStreams/Close${query}`, { method: "POST" });
+    await this.requestVoid(`/LiveStreams/Close${query}`, { method: "POST" });
   }
 
   // --- Playback & Media URLs ---
@@ -860,19 +1008,23 @@ export class JellyfinClient {
     const tier = options.ramTier ?? this.ramTier;
     const budget = constants.ramProfiles.budgets[tier];
     const imageType = options.imageType ?? "Primary";
-    const fillWidth = options.fillWidth ?? budget.posterWidth;
+    const maxWidth = options.maxWidth ?? options.fillWidth ?? budget.posterWidth;
     const quality = options.quality ?? budget.posterQuality;
-    const format = options.format ?? "Webp";
 
     const query = buildQueryString({
-      fillWidth,
+      maxWidth,
       fillHeight: options.fillHeight,
       quality,
-      format,
+      format: options.format,
       tag: options.tag,
     });
 
-    return `${base}/Items/${encodeURIComponent(itemId)}/Images/${encodeURIComponent(imageType)}${query}`;
+    const imagePath =
+      imageType === "Backdrop"
+        ? "Backdrop/0"
+        : encodeURIComponent(imageType);
+
+    return `${base}/Items/${encodeURIComponent(itemId)}/Images/${imagePath}${query}`;
   }
 
   // --- Segments (Official API & IntroSkipper Plugin) ---

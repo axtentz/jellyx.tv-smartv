@@ -8,18 +8,82 @@ import {
 } from 'solid-js';
 import {
   StreamingPlatformCatalog,
+  type ServerContainerEntry,
   type ServerStudioEntry,
 } from '@jellyx/core';
-import type { BaseItemDto, JellyfinClient } from '@jellyx/jellyfin';
+import type {
+  BaseItemDto,
+  JellyfinClient,
+  RatingSummary,
+  RatingsRepository,
+} from '@jellyx/jellyfin';
 import { ItemCard } from '../components/ItemCard';
+import { IconMic, IconSearch } from '../components/JellyxIcons';
 import { VirtualGrid } from '../components/VirtualGrid';
 import { JellyxLoadingLogo } from '../components/JellyxLoadingLogo';
 import { useAppStore } from '../state/appStore';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
+import { enrichItemsRatings } from '../utils/ratingsEnricher';
 import { STREAMING_PLATFORM_SHORTCUTS } from '../utils/uiHelpers';
 
 export interface SearchScreenProps {
   readonly jellyfin: JellyfinClient;
+  readonly ratings?: RatingsRepository;
+}
+
+const SEARCH_TEXT_ITEM_TYPES = ['Movie', 'Series', 'Episode', 'Person'];
+const PLATFORM_ITEM_TYPES = ['Movie', 'Series'];
+const QUERY_CHUNK_SIZE = 25;
+const PLATFORM_PAGE_SIZE = 120;
+const PLATFORM_MAX_PAGES = 4;
+
+type JellyfinClientWithQueryFilters = JellyfinClient & {
+  getQueryFilters?: (options?: {
+    userId?: string;
+    parentId?: string;
+  }) => Promise<{ Tags?: string[]; Genres?: string[] }>;
+};
+
+async function fetchPlatformPages(
+  fetcher: (startIndex: number, limit: number) => Promise<BaseItemDto[]>,
+): Promise<BaseItemDto[]> {
+  const collected: BaseItemDto[] = [];
+  for (let page = 0; page < PLATFORM_MAX_PAGES; page += 1) {
+    const startIndex = page * PLATFORM_PAGE_SIZE;
+    const batch = await fetcher(startIndex, PLATFORM_PAGE_SIZE).catch(
+      () => [] as BaseItemDto[],
+    );
+    if (batch.length === 0) break;
+    for (let i = 0; i < batch.length; i += 1) {
+      const item = batch[i];
+      if (item) collected.push(item);
+    }
+    if (batch.length < PLATFORM_PAGE_SIZE) break;
+  }
+  return collected;
+}
+
+function chunkList<T>(items: readonly T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+function flattenChunks<T>(chunks: readonly (readonly T[])[]): T[] {
+  const merged: T[] = [];
+  for (let i = 0; i < chunks.length; i += 1) {
+    const group = chunks[i];
+    if (!group) continue;
+    for (let j = 0; j < group.length; j += 1) {
+      const entry = group[j];
+      if (entry !== undefined) {
+        merged.push(entry);
+      }
+    }
+  }
+  return merged;
 }
 
 /**
@@ -27,21 +91,72 @@ export interface SearchScreenProps {
  * - `isPlatformFilterLocked` D-pad protection preventing unintended TV IME popups
  * - "Búsqueda libre" unlock button
  * - Voice dictation guidance
- * - 6 streaming platform filter chips
- * - Virtualized `VirtualGrid` of results
+ * - 6 streaming platform filter chips with 4-source aggregation (Studios + Tags + BoxSets + UserViews)
+ * - Virtualized `VirtualGrid` of results (`Movie`, `Series`, `Episode`, `Person`)
  */
 export const SearchScreen: Component<SearchScreenProps> = (props) => {
   const store = useAppStore();
 
   const [results, setResults] = createSignal<BaseItemDto[]>([]);
+  const [ratingsMap, setRatingsMap] = createSignal<Record<string, RatingSummary>>({});
   const [loading, setLoading] = createSignal(false);
   const [showVoiceHint, setShowVoiceHint] = createSignal(false);
   const [cachedStudios, setCachedStudios] = createSignal<ServerStudioEntry[] | null>(
     null,
   );
+  const [cachedTags, setCachedTags] = createSignal<string[] | null>(null);
+  const [cachedBoxSets, setCachedBoxSets] = createSignal<
+    ServerContainerEntry[] | null
+  >(null);
+  const [cachedViews, setCachedViews] = createSignal<ServerContainerEntry[] | null>(
+    null,
+  );
 
   let searchInputEl: HTMLInputElement | undefined;
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let searchSeq = 0;
+  let ratingsAbortController: AbortController | null = null;
+
+  const scheduleRatingsEnrichment = (items: readonly BaseItemDto[], seq: number): void => {
+    if (ratingsAbortController) {
+      ratingsAbortController.abort();
+      ratingsAbortController = null;
+    }
+    if (!props.ratings || items.length === 0 || typeof AbortController === 'undefined') {
+      return;
+    }
+    const controller = new AbortController();
+    ratingsAbortController = controller;
+    void enrichItemsRatings(
+      items,
+      props.ratings,
+      (batch) => {
+        if (seq === searchSeq && !controller.signal.aborted) {
+          setRatingsMap((prev) => ({ ...prev, ...batch }));
+        }
+      },
+      controller.signal,
+    );
+  };
+
+  const loadTags = async (): Promise<string[]> => {
+    const existing = cachedTags();
+    if (existing) return existing;
+    const client = props.jellyfin as JellyfinClientWithQueryFilters;
+    if (typeof client.getQueryFilters !== 'function') {
+      return [];
+    }
+    try {
+      const filters = await client.getQueryFilters();
+      const tags = Array.isArray(filters?.Tags)
+        ? filters.Tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+        : [];
+      setCachedTags(tags);
+      return tags;
+    } catch {
+      return [];
+    }
+  };
 
   const loadStudios = async (): Promise<ServerStudioEntry[]> => {
     const existing = cachedStudios();
@@ -59,34 +174,209 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
     }
   };
 
+  const loadBoxSets = async (): Promise<ServerContainerEntry[]> => {
+    const existing = cachedBoxSets();
+    if (existing) return existing;
+    try {
+      const boxSets = await props.jellyfin.getItemsByFilter({
+        includeItemTypes: ['BoxSet'],
+        recursive: true,
+        limit: 200,
+      });
+      const entries: ServerContainerEntry[] = boxSets.map((b) => ({
+        id: b.Id,
+        name: b.Name,
+      }));
+      setCachedBoxSets(entries);
+      return entries;
+    } catch {
+      return [];
+    }
+  };
+
+  const loadUserViews = async (): Promise<ServerContainerEntry[]> => {
+    const existing = cachedViews();
+    if (existing) return existing;
+    try {
+      const views = await props.jellyfin.getViews();
+      const entries: ServerContainerEntry[] = views.map((v) => ({
+        id: v.Id,
+        name: v.Name,
+      }));
+      setCachedViews(entries);
+      return entries;
+    } catch {
+      return [];
+    }
+  };
+
   const executePlatformSearch = async (platformId: string): Promise<void> => {
     const spec = StreamingPlatformCatalog.findById(platformId);
     if (!spec) return;
+    const seq = ++searchSeq;
     setLoading(true);
     store.setLoading(true);
     try {
-      const studios = await loadStudios();
+      const [studios, serverTags, boxSets, views] = await Promise.all([
+        loadStudios(),
+        loadTags(),
+        loadBoxSets(),
+        loadUserViews(),
+      ]);
+
       const studioIds = StreamingPlatformCatalog.matchStudioIds(spec, studios);
+      const tagCandidates =
+        serverTags.length > 0 &&
+        typeof (StreamingPlatformCatalog as { matchTagNames?: (s: typeof spec, t: readonly string[]) => string[] }).matchTagNames === 'function'
+          ? (StreamingPlatformCatalog as { matchTagNames: (s: typeof spec, t: readonly string[]) => string[] }).matchTagNames(spec, serverTags)
+          : StreamingPlatformCatalog.getTagQueryCandidates(spec);
+      const matchedServerTags =
+        serverTags.length > 0
+          ? (() => {
+              const lowerCandidates = new Set(
+                StreamingPlatformCatalog.getTagQueryCandidates(spec).map((t) =>
+                  t.toLowerCase(),
+                ),
+              );
+              const matched = serverTags.filter((tag) =>
+                lowerCandidates.has(tag.trim().toLowerCase()),
+              );
+              return matched.length > 0 ? matched : tagCandidates;
+            })()
+          : tagCandidates;
+      const boxSetIds = StreamingPlatformCatalog.matchContainerIds(spec, boxSets);
+      const userViewIds = StreamingPlatformCatalog.matchContainerIds(spec, views);
 
-      const items =
+      const studioChunksPromise =
         studioIds.length > 0
-          ? await props.jellyfin.getItemsByFilter({
-              studioIds,
-              recursive: true,
-              includeItemTypes: ['Movie', 'Series'],
-              sortBy: ['PremiereDate', 'SortName'],
-              sortOrder: ['Descending'],
-              limit: 80,
-              fields: ['ProviderIds', 'Overview'],
-            })
-          : await props.jellyfin.searchItems(spec.displayLabel, { limit: 60 });
+          ? Promise.all(
+              chunkList(studioIds, QUERY_CHUNK_SIZE).map((chunk) =>
+                fetchPlatformPages((startIndex, limit) =>
+                  props.jellyfin.getItemsByFilter({
+                    studioIds: chunk,
+                    recursive: true,
+                    includeItemTypes: PLATFORM_ITEM_TYPES,
+                    sortBy: ['SortName'],
+                    sortOrder: ['Ascending'],
+                    startIndex,
+                    limit,
+                    fields: ['ProviderIds', 'Overview'],
+                  }),
+                ),
+              ),
+            )
+          : Promise.all([
+              fetchPlatformPages((startIndex, limit) =>
+                props.jellyfin.getItemsByFilter({
+                  studios: [...spec.exactStudioNames],
+                  recursive: true,
+                  includeItemTypes: PLATFORM_ITEM_TYPES,
+                  sortBy: ['SortName'],
+                  sortOrder: ['Ascending'],
+                  startIndex,
+                  limit,
+                  fields: ['ProviderIds', 'Overview'],
+                }),
+              ),
+            ]);
 
-      setResults(items);
+      const tagChunksPromise =
+        matchedServerTags.length > 0
+          ? Promise.all(
+              chunkList(matchedServerTags, QUERY_CHUNK_SIZE).map((chunk) =>
+                fetchPlatformPages((startIndex, limit) =>
+                  props.jellyfin.getItemsByFilter({
+                    tags: chunk,
+                    recursive: true,
+                    includeItemTypes: PLATFORM_ITEM_TYPES,
+                    sortBy: ['SortName'],
+                    sortOrder: ['Ascending'],
+                    startIndex,
+                    limit,
+                    fields: ['ProviderIds', 'Overview'],
+                  }),
+                ),
+              ),
+            )
+          : Promise.resolve([] as BaseItemDto[][]);
+
+      const boxSetQueriesPromise = Promise.all(
+        boxSetIds.map((containerId) =>
+          fetchPlatformPages((startIndex, limit) =>
+            props.jellyfin.getItemsByFilter({
+              parentId: containerId,
+              recursive: true,
+              includeItemTypes: PLATFORM_ITEM_TYPES,
+              sortBy: ['SortName'],
+              sortOrder: ['Ascending'],
+              startIndex,
+              limit,
+              fields: ['ProviderIds', 'Overview'],
+            }),
+          ),
+        ),
+      );
+
+      const userViewQueriesPromise = Promise.all(
+        userViewIds.map((viewId) =>
+          fetchPlatformPages((startIndex, limit) =>
+            props.jellyfin.getItemsByFilter({
+              parentId: viewId,
+              recursive: true,
+              includeItemTypes: PLATFORM_ITEM_TYPES,
+              sortBy: ['SortName'],
+              sortOrder: ['Ascending'],
+              startIndex,
+              limit,
+              fields: ['ProviderIds', 'Overview'],
+            }),
+          ),
+        ),
+      );
+
+      const searchTermPromise = props.jellyfin
+        .searchItems(spec.displayLabel, {
+          includeItemTypes: PLATFORM_ITEM_TYPES,
+          limit: 60,
+          fields: ['ProviderIds', 'Overview'],
+        })
+        .catch(() => [] as BaseItemDto[]);
+
+      const [
+        studioChunks,
+        tagChunks,
+        boxSetChunks,
+        userViewChunks,
+        searchTermItems,
+      ] = await Promise.all([
+        studioChunksPromise,
+        tagChunksPromise,
+        boxSetQueriesPromise,
+        userViewQueriesPromise,
+        searchTermPromise,
+      ]);
+
+      if (seq !== searchSeq) return;
+
+      const aggregated = StreamingPlatformCatalog.aggregatePlatformItems({
+        studioItems: flattenChunks(studioChunks),
+        tagItems: flattenChunks(tagChunks),
+        boxSetItems: flattenChunks(boxSetChunks),
+        userViewItems: flattenChunks(userViewChunks),
+        searchTermItems,
+      });
+
+      setResults(aggregated);
+      scheduleRatingsEnrichment(aggregated, seq);
     } catch {
-      setResults([]);
+      if (seq === searchSeq) {
+        setResults([]);
+      }
     } finally {
-      setLoading(false);
-      store.setLoading(false);
+      if (seq === searchSeq) {
+        setLoading(false);
+        store.setLoading(false);
+      }
     }
   };
 
@@ -101,16 +391,27 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
       await executePlatformSearch(matched.id);
       return;
     }
+    const seq = ++searchSeq;
     setLoading(true);
     store.setLoading(true);
     try {
-      const items = await props.jellyfin.searchItems(trimmed, { limit: 80 });
+      const items = await props.jellyfin.searchItems(trimmed, {
+        includeItemTypes: SEARCH_TEXT_ITEM_TYPES,
+        limit: 80,
+        fields: ['ProviderIds', 'Overview'],
+      });
+      if (seq !== searchSeq) return;
       setResults(items);
+      scheduleRatingsEnrichment(items, seq);
     } catch {
-      setResults([]);
+      if (seq === searchSeq) {
+        setResults([]);
+      }
     } finally {
-      setLoading(false);
-      store.setLoading(false);
+      if (seq === searchSeq) {
+        setLoading(false);
+        store.setLoading(false);
+      }
     }
   };
 
@@ -140,6 +441,10 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
   onCleanup(() => {
     if (debounceTimer !== null) {
       clearTimeout(debounceTimer);
+    }
+    if (ratingsAbortController) {
+      ratingsAbortController.abort();
+      ratingsAbortController = null;
     }
   });
 
@@ -218,7 +523,10 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
           onMouseEnter={voiceBtnFocus.onMouseEnter}
           onClick={voiceBtnFocus.onClick}
         >
-          🎤 Dictado por voz
+          <span class="jx-icon-inline">
+            <IconMic size={16} />
+            Dictado por voz
+          </span>
         </button>
       </div>
 
@@ -257,7 +565,10 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
             onMouseEnter={unlockBtnFocus.onMouseEnter}
             onClick={unlockBtnFocus.onClick}
           >
-            🔍 Búsqueda libre
+            <span class="jx-icon-inline">
+              <IconSearch size={14} />
+              Búsqueda libre
+            </span>
           </button>
         </Show>
 
@@ -325,7 +636,7 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
       </Show>
 
       <Show when={!loading() && results().length > 0}>
-        <div style={{ flex: 1, 'min-height': 0 }}>
+        <div style={{ flex: 1, 'min-height': '420px', height: 'calc(100vh - 230px)' }}>
           <VirtualGrid
             items={results()}
             budget={budget()}
@@ -336,6 +647,7 @@ export const SearchScreen: Component<SearchScreenProps> = (props) => {
                 item={item}
                 client={props.jellyfin}
                 budget={budget()}
+                ratings={ratingsMap()[item.Id]}
                 onFocus={onFocused}
                 onSelect={(selected) =>
                   store.navigate({

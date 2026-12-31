@@ -2,13 +2,14 @@ import {
   Match,
   Show,
   Switch,
+  createEffect,
   createMemo,
   createSignal,
   onCleanup,
   onMount,
   type Component,
 } from 'solid-js';
-import type { DeepLinkIntent } from '@jellyx/platform';
+import type { DeepLinkIntent, RemoteKeyAction } from '@jellyx/platform';
 import { AppUpdateModal } from './components/AppUpdateModal';
 import { ConcurrentScreenAlertModal } from './components/ConcurrentScreenAlertModal';
 import { JellyxStartupSplash } from './components/JellyxStartupSplash';
@@ -52,10 +53,29 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
     initialRoute: props.initialRoute ?? { name: 'setup' },
     platformId: props.services.platform.id,
     displayName: props.services.platform.displayName,
+    preferences: props.services.preferences,
     splashVisible: props.skipSplash !== true,
   });
 
   const [isInstallingUpdate, setIsInstallingUpdate] = createSignal(false);
+  const seekIncrementMs = createMemo(() => {
+    const sec = store.state.preferences.seekIncrementSec;
+    return typeof sec === 'number' && Number.isFinite(sec) && sec > 0
+      ? Math.round(sec * 1000)
+      : 10_000;
+  });
+
+  let playerKeyHandler: ((action: RemoteKeyAction) => boolean) | null = null;
+  const registerPlayerKeyHandler = (
+    handler: (action: RemoteKeyAction) => boolean,
+  ): (() => void) => {
+    playerKeyHandler = handler;
+    return () => {
+      if (playerKeyHandler === handler) {
+        playerKeyHandler = null;
+      }
+    };
+  };
 
   const rootStyle = createMemo(() => buildCssVarsFromTheme(store.resolvedTheme()));
 
@@ -78,8 +98,95 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
     }
   };
 
+  const resolveCurrentUserName = async (
+    baseUrl: string,
+    accessToken: string,
+  ): Promise<string | null> => {
+    const client = props.services.jellyfin as typeof props.services.jellyfin & {
+      getCurrentUser?: () => Promise<{ Name?: string } | null>;
+    };
+    if (typeof client.getCurrentUser === 'function') {
+      const me = await client.getCurrentUser().catch(() => null);
+      if (me?.Name && me.Name.trim().length > 0) {
+        return me.Name.trim();
+      }
+    }
+    if (typeof fetch !== 'function' || !baseUrl || !accessToken) {
+      return null;
+    }
+    try {
+      const normalized = baseUrl.replace(/\/+$/, '');
+      const res = await fetch(`${normalized}/Users/Me`, {
+        headers: {
+          'X-Emby-Token': accessToken,
+          Accept: 'application/json',
+        },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { Name?: unknown };
+      return typeof data.Name === 'string' && data.Name.trim().length > 0
+        ? data.Name.trim()
+        : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const hydrateSessionFromSetup = async (): Promise<
+    Awaited<ReturnType<typeof props.services.setup.getCurrentServer>>
+  > => {
+    const server = await props.services.setup.getCurrentServer().catch(() => null);
+    if (!server) return null;
+
+    store.setSession(server, Boolean(server.isOfflinePlaceholder));
+
+    let resolvedUserName = server.user?.name;
+    if (
+      server.user?.accessToken &&
+      (!server.user.name || server.user.name.trim().length === 0)
+    ) {
+      const resolvedName = await resolveCurrentUserName(
+        server.activeAddress,
+        server.user.accessToken,
+      );
+      if (resolvedName) {
+        resolvedUserName = resolvedName;
+        store.setSession(
+          {
+            ...server,
+            user: {
+              ...server.user,
+              name: resolvedName,
+            },
+          },
+          Boolean(server.isOfflinePlaceholder),
+        );
+      }
+    }
+
+    if (server.user?.accessToken) {
+      props.services.telemetry?.notifyUserAuthenticated(resolvedUserName);
+    }
+
+    return server;
+  };
+
+  // Ensure native docked OSD and floating mini-player exit whenever leaving the player route.
+  createEffect(() => {
+    const routeName = store.state.currentRoute.name;
+    if (routeName !== 'player') {
+      props.services.player.setOsdLayout?.('hidden');
+      if (props.services.player.isFloatingMiniPlayer?.()) {
+        void props.services.player.setFloatingMiniPlayer?.(false);
+      }
+    }
+  });
+
   onMount(() => {
     const cleanups: Array<() => void> = [];
+
+    // 0. Hydrate persisted session immediately (including hard reloads onto home)
+    void hydrateSessionFromSetup();
 
     // 1. Detect hardware capabilities & RAM profile
     void props.services.platform
@@ -109,9 +216,16 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
     const lifecycleCallbacks = {
       onSuspend: () => {
         store.setPlatformInfo({ isSuspended: true });
+        if (props.services.platform.id === 'browser') {
+          return;
+        }
         props.services.session?.suspend();
         if (store.state.currentRoute.name === 'player') {
-          void props.services.player.pause();
+          if (props.services.player.suspend) {
+            void props.services.player.suspend();
+          } else {
+            void props.services.player.pause();
+          }
         }
       },
       onResume: (intent?: unknown) => {
@@ -178,7 +292,10 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
 
     // 7. Global TV D-pad & Remote key capture
     const onKeyDown = (event: KeyboardEvent): void => {
-      handleAppRemoteKeyDown(event, props.services, store, nav);
+      handleAppRemoteKeyDown(event, props.services, store, nav, {
+        onPlayerAction: (action) => playerKeyHandler?.(action) ?? false,
+        seekIncrementMs: seekIncrementMs(),
+      });
     };
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
@@ -194,10 +311,13 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
   });
 
   const handleAuthenticated = async (): Promise<void> => {
-    const server = await props.services.setup.getCurrentServer().catch(() => null);
-    if (server?.user?.accessToken && props.services.session) {
-      props.services.session.setCredentials(server.activeAddress, server.user.accessToken);
-      props.services.session.start();
+    const server = await hydrateSessionFromSetup();
+    if (server?.user?.accessToken) {
+      props.services.telemetry?.notifyUserAuthenticated(server.user.name);
+      if (props.services.session) {
+        props.services.session.setCredentials(server.activeAddress, server.user.accessToken);
+        props.services.session.start();
+      }
     }
     void props.services.jellyfin.postCapabilities().catch(() => undefined);
     store.navigate({ name: 'home' }, { replace: true });
@@ -250,14 +370,21 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
             <MainShell>
               <Switch>
                 <Match when={store.state.currentRoute.name === 'home'}>
-                  <HomeScreen jellyfin={props.services.jellyfin} />
+                  <HomeScreen
+                    jellyfin={props.services.jellyfin}
+                    ratings={props.services.ratings}
+                  />
                 </Match>
                 <Match when={store.state.currentRoute.name === 'search'}>
-                  <SearchScreen jellyfin={props.services.jellyfin} />
+                  <SearchScreen
+                    jellyfin={props.services.jellyfin}
+                    ratings={props.services.ratings}
+                  />
                 </Match>
                 <Match when={store.state.currentRoute.name === 'libraries'}>
                   <LibrariesScreen
                     jellyfin={props.services.jellyfin}
+                    ratings={props.services.ratings}
                     initialLibraryId={
                       store.state.currentRoute.name === 'libraries'
                         ? store.state.currentRoute.libraryId
@@ -271,6 +398,7 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
                 <Match when={store.state.currentRoute.name === 'genres'}>
                   <GenresScreen
                     jellyfin={props.services.jellyfin}
+                    ratings={props.services.ratings}
                     initialGenre={
                       store.state.currentRoute.name === 'genres'
                         ? store.state.currentRoute.selectedGenre
@@ -305,18 +433,32 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
             <Show
               when={
                 store.state.currentRoute.name === 'player'
-                  ? store.state.currentRoute
+                  ? store.state.currentRoute.request.itemId
                   : null
               }
+              keyed
             >
-              {(route) => (
-                <PlayerScreen
-                  request={route().request}
-                  player={props.services.player}
-                  jellyfin={props.services.jellyfin}
-                  syncPlay={props.services.syncPlay}
-                  onExit={() => store.goBack()}
-                />
+              {(_itemId: string) => (
+                <Show
+                  when={
+                    store.state.currentRoute.name === 'player'
+                      ? store.state.currentRoute
+                      : null
+                  }
+                >
+                  {(route) => (
+                    <PlayerScreen
+                      request={route().request}
+                      player={props.services.player}
+                      jellyfin={props.services.jellyfin}
+                      syncPlay={props.services.syncPlay}
+                      telemetry={props.services.telemetry}
+                      seekIncrementMs={seekIncrementMs()}
+                      registerKeyHandler={registerPlayerKeyHandler}
+                      onExit={() => store.goBack()}
+                    />
+                  )}
+                </Show>
               )}
             </Show>
           </Match>
@@ -327,6 +469,7 @@ export const JellyxSmartTvApp: Component<JellyxSmartTvAppProps> = (props) => {
               jellyfin={props.services.jellyfin}
               session={props.services.session}
               updater={props.services.updater}
+              telemetry={props.services.telemetry}
             />
           </Match>
         </Switch>

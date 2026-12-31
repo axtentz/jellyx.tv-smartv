@@ -1,4 +1,13 @@
-import { For, Show, createMemo, createSignal, onCleanup, onMount, type Component } from 'solid-js';
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  type Component,
+} from 'solid-js';
 import {
   LIVE_TV_CATEGORY_ALL,
   LIVE_TV_CATEGORY_FAVORITES,
@@ -11,6 +20,13 @@ import {
   type JellyxChannel,
 } from '@jellyx/core';
 import type { JellyfinClient } from '@jellyx/jellyfin';
+import {
+  IconPlay,
+  IconRotateCcw,
+  IconSkipForward,
+  IconStar,
+  IconTv,
+} from '../components/JellyxIcons';
 import { JellyxLoadingLogo } from '../components/JellyxLoadingLogo';
 import { useAppStore } from '../state/appStore';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
@@ -18,6 +34,36 @@ import { formatClockHHMM } from '../utils/uiHelpers';
 
 export interface LiveTvScreenProps {
   readonly jellyfin: JellyfinClient;
+}
+
+export const LIVE_TV_ROW_HEIGHT = 68;
+export const LIVE_TV_ROW_GAP = 6;
+export const LIVE_TV_ROW_STRIDE = LIVE_TV_ROW_HEIGHT + LIVE_TV_ROW_GAP;
+
+export interface LiveTvChannelWindow {
+  readonly startIndex: number;
+  readonly endIndex: number;
+  readonly totalHeight: number;
+}
+
+export function computeLiveTvChannelWindow(params: {
+  totalItems: number;
+  scrollTop: number;
+  viewportHeight: number;
+  overscan: number;
+}): LiveTvChannelWindow {
+  if (params.totalItems <= 0) {
+    return { startIndex: 0, endIndex: -1, totalHeight: 0 };
+  }
+  const totalHeight = Math.max(0, params.totalItems * LIVE_TV_ROW_STRIDE - LIVE_TV_ROW_GAP);
+  const firstVisible = Math.floor(Math.max(0, params.scrollTop) / LIVE_TV_ROW_STRIDE);
+  const visibleCount = Math.max(1, Math.ceil(params.viewportHeight / LIVE_TV_ROW_STRIDE));
+  const startIndex = Math.max(0, firstVisible - params.overscan);
+  const endIndex = Math.min(
+    params.totalItems - 1,
+    firstVisible + visibleCount + params.overscan,
+  );
+  return { startIndex, endIndex, totalHeight };
 }
 
 /**
@@ -37,8 +83,34 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
   const [nowMs, setNowMs] = createSignal(Date.now());
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [viewportHeight, setViewportHeight] = createSignal(560);
 
   let searchInputEl: HTMLInputElement | undefined;
+  let channelsViewportEl: HTMLDivElement | undefined;
+  let channelsResizeObserver: ResizeObserver | undefined;
+
+  const measureChannelsViewport = (): void => {
+    if (!channelsViewportEl) return;
+    if (channelsViewportEl.clientHeight > 0) {
+      setViewportHeight(channelsViewportEl.clientHeight);
+    }
+  };
+
+  const setChannelsViewportRef = (el: HTMLDivElement): void => {
+    channelsViewportEl = el;
+    measureChannelsViewport();
+    if (channelsResizeObserver) {
+      channelsResizeObserver.disconnect();
+      channelsResizeObserver = undefined;
+    }
+    if (typeof ResizeObserver !== 'undefined') {
+      channelsResizeObserver = new ResizeObserver(() => {
+        measureChannelsViewport();
+      });
+      channelsResizeObserver.observe(el);
+    }
+  };
 
   const loadChannels = async (): Promise<void> => {
     setLoading(true);
@@ -50,8 +122,8 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
       const programs =
         channelIds.length > 0
           ? await props.jellyfin
-              .getLiveTvPrograms({ channelIds })
-              .catch(() => [])
+            .getLiveTvPrograms({ channelIds })
+            .catch(() => [])
           : [];
 
       const programsByChannel = new Map<string, ReturnType<typeof mapProgramDto>[]>();
@@ -75,25 +147,25 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
       const mappedChannels = channelDtos.map((dto) => {
         const currentDtoProg = dto.CurrentProgram
           ? mapProgramDto({
-              id: dto.CurrentProgram.Id,
-              name: dto.CurrentProgram.Name,
-              overview: dto.CurrentProgram.Overview ?? null,
-              startDate: dto.CurrentProgram.StartDate ?? null,
-              endDate: dto.CurrentProgram.EndDate ?? null,
-              channelId: dto.CurrentProgram.ChannelId ?? dto.Id,
-            })
+            id: dto.CurrentProgram.Id,
+            name: dto.CurrentProgram.Name,
+            overview: dto.CurrentProgram.Overview ?? null,
+            startDate: dto.CurrentProgram.StartDate ?? null,
+            endDate: dto.CurrentProgram.EndDate ?? null,
+            channelId: dto.CurrentProgram.ChannelId ?? dto.Id,
+          })
           : null;
 
         const chPrograms = programsByChannel.get(dto.Id) ?? [];
         const resolved = resolveChannelPrograms(currentDtoProg, chPrograms, now);
-        const primaryUrl = dto.ImageTags?.Primary
+        const primaryTag = dto.ImageTags?.Primary?.trim();
+        const primaryUrl = primaryTag
           ? props.jellyfin.getImageUrl(dto.Id, {
-              imageType: 'Primary',
-              tag: dto.ImageTags.Primary,
-              fillWidth: 120,
-              quality: 85,
-              format: 'Webp',
-            })
+            imageType: 'Primary',
+            tag: primaryTag,
+            maxWidth: 120,
+            quality: 85,
+          } as Parameters<JellyfinClient['getImageUrl']>[1])
           : null;
 
         const ch = mapBaseItemToChannel(
@@ -106,23 +178,23 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
             channelNumber: dto.ChannelNumber ?? null,
             currentProgram: dto.CurrentProgram
               ? {
-                  id: dto.CurrentProgram.Id,
-                  name: dto.CurrentProgram.Name,
-                  overview: dto.CurrentProgram.Overview ?? null,
-                  startDate: dto.CurrentProgram.StartDate ?? null,
-                  endDate: dto.CurrentProgram.EndDate ?? null,
-                  channelId: dto.CurrentProgram.ChannelId ?? dto.Id,
-                }
+                id: dto.CurrentProgram.Id,
+                name: dto.CurrentProgram.Name,
+                overview: dto.CurrentProgram.Overview ?? null,
+                startDate: dto.CurrentProgram.StartDate ?? null,
+                endDate: dto.CurrentProgram.EndDate ?? null,
+                channelId: dto.CurrentProgram.ChannelId ?? dto.Id,
+              }
               : null,
             tags: dto.Tags ?? null,
             genres: dto.Genres ?? null,
             isFavorite: dto.UserData?.IsFavorite ?? false,
             userData: dto.UserData
               ? {
-                  isFavorite: dto.UserData.IsFavorite ?? false,
-                  played: dto.UserData.Played ?? false,
-                  playbackPositionTicks: dto.UserData.PlaybackPositionTicks ?? 0,
-                }
+                isFavorite: dto.UserData.IsFavorite ?? false,
+                played: dto.UserData.Played ?? false,
+                playbackPositionTicks: dto.UserData.PlaybackPositionTicks ?? 0,
+              }
               : null,
           },
           {
@@ -154,7 +226,31 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
   onMount(() => {
     void loadChannels();
     const tick = setInterval(() => setNowMs(Date.now()), 30_000);
-    onCleanup(() => clearInterval(tick));
+    const onWindowResize = (): void => {
+      measureChannelsViewport();
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', onWindowResize);
+    }
+    onCleanup(() => {
+      clearInterval(tick);
+      if (channelsResizeObserver) {
+        channelsResizeObserver.disconnect();
+        channelsResizeObserver = undefined;
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    });
+  });
+
+  createEffect(() => {
+    selectedCategoryId();
+    searchQuery();
+    setScrollTop(0);
+    if (channelsViewportEl) {
+      channelsViewportEl.scrollTop = 0;
+    }
   });
 
   const grouped = createMemo(() => groupChannels(allChannels()));
@@ -180,6 +276,50 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
         (ch.currentProgram?.name ?? '').toLowerCase().indexOf(q) >= 0,
     );
   });
+
+  const channelOverscan = (): number => {
+    const tier = store.state.platformState.ramTier;
+    if (tier === 'LOW') return 3;
+    if (tier === 'MEDIUM') return 5;
+    return 8;
+  };
+
+  const channelWindow = createMemo(() =>
+    computeLiveTvChannelWindow({
+      totalItems: filteredChannels().length,
+      scrollTop: scrollTop(),
+      viewportHeight: viewportHeight(),
+      overscan: channelOverscan(),
+    }),
+  );
+
+  const visibleChannels = createMemo(() => {
+    const list = filteredChannels();
+    const { startIndex, endIndex } = channelWindow();
+    if (endIndex < startIndex) return [];
+    return list.slice(startIndex, endIndex + 1);
+  });
+
+  const ensureChannelVisible = (index: number): void => {
+    const yStart = index * LIVE_TV_ROW_STRIDE;
+    const yEnd = yStart + LIVE_TV_ROW_HEIGHT;
+    const curTop = scrollTop();
+    const vpHeight = viewportHeight();
+
+    let nextScroll = curTop;
+    if (yStart < curTop + 8) {
+      nextScroll = Math.max(0, yStart - 8);
+    } else if (yEnd > curTop + vpHeight - 16) {
+      nextScroll = Math.max(0, yEnd - vpHeight + 16);
+    }
+
+    if (nextScroll !== curTop) {
+      setScrollTop(nextScroll);
+      if (channelsViewportEl) {
+        channelsViewportEl.scrollTop = nextScroll;
+      }
+    }
+  };
 
   const selectedChannel = createMemo(() => {
     const id = selectedChannelId();
@@ -315,7 +455,10 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
           onMouseEnter={refreshBtnFocus.onMouseEnter}
           onClick={refreshBtnFocus.onClick}
         >
-          ↻ Actualizar EPG
+          <span class="jx-icon-inline">
+            <IconRotateCcw size={16} />
+            Actualizar EPG
+          </span>
         </button>
       </div>
 
@@ -346,9 +489,8 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                   <button
                     ref={catFocus.setRef}
                     type="button"
-                    class={`jx-cat-item ${isSelected() ? 'jx-cat-item--selected' : ''} ${
-                      catFocus.isFocused() ? 'jx-cat-item--focused' : ''
-                    }`}
+                    class={`jx-cat-item ${isSelected() ? 'jx-cat-item--selected' : ''} ${catFocus.isFocused() ? 'jx-cat-item--focused' : ''
+                      }`}
                     onMouseEnter={catFocus.onMouseEnter}
                     onClick={catFocus.onClick}
                   >
@@ -378,8 +520,15 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
             </For>
           </div>
 
-          {/* Center Panel: Channel List */}
-          <div class="jx-livetv-panel jx-livetv-panel--channels" aria-label="Lista de canales">
+          {/* Center Panel: Virtualized Channel List */}
+          <div
+            ref={setChannelsViewportRef}
+            class="jx-livetv-panel jx-livetv-panel--channels"
+            aria-label="Lista de canales"
+            onScroll={(e) => {
+              setScrollTop(e.currentTarget.scrollTop);
+            }}
+          >
             <Show
               when={filteredChannels().length > 0}
               fallback={
@@ -388,120 +537,156 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                 </div>
               }
             >
-              <For each={filteredChannels()}>
-                {(channel, idx) => {
-                  const rowFocus = useSpatialFocusable({
-                    id: `livetv-ch-${channel.id}`,
-                    group: 'livetv-channels',
-                    onFocus: () => setSelectedChannelId(channel.id),
-                    onSelect: () => void tuneChannel(channel),
-                  });
-                  const isSelected = () => selectedChannel()?.id === channel.id;
-                  const progress = () =>
-                    computeProgramProgress(
-                      channel.currentProgram?.startDate,
-                      channel.currentProgram?.endDate,
-                      new Date(nowMs()),
-                    );
-                  const chNum = () =>
-                    channel.channelNumber?.trim() || String(idx() + 1);
-
-                  return (
-                    <div
-                      ref={rowFocus.setRef}
-                      role="button"
-                      tabIndex={-1}
-                      class={`jx-channel-row ${
-                        isSelected() ? 'jx-channel-row--selected' : ''
-                      } ${rowFocus.isFocused() ? 'jx-channel-row--focused' : ''}`}
-                      onMouseEnter={rowFocus.onMouseEnter}
-                      onClick={rowFocus.onClick}
-                    >
-                      <span class="jx-channel-num">{chNum()}</span>
-                      <Show
-                        when={channel.images.primary}
-                        fallback={
-                          <span
-                            class="jx-channel-logo"
-                            style={{
-                              display: 'inline-flex',
-                              'align-items': 'center',
-                              'justify-content': 'center',
-                            }}
-                          >
-                            📺
-                          </span>
-                        }
-                      >
-                        {(logoUrl) => (
-                          <img
-                            class="jx-channel-logo"
-                            src={logoUrl()}
-                            alt={channel.displayName}
-                            loading="lazy"
-                          />
-                        )}
-                      </Show>
-
-                      <div style={{ flex: 1, 'min-width': 0 }}>
-                        <div style={{ display: 'flex', 'align-items': 'center' }}>
-                          <span
-                            style={{
-                              'font-size': '15px',
-                              'font-weight': '700',
-                              'white-space': 'nowrap',
-                              overflow: 'hidden',
-                              'text-overflow': 'ellipsis',
-                            }}
-                          >
-                            {channel.displayName}
-                          </span>
-                          <Show when={channel.favorite}>
-                            <span style={{ 'margin-left': '6px', 'font-size': '12px' }}>⭐</span>
-                          </Show>
-                          <span
-                            style={{
-                              width: '7px',
-                              height: '7px',
-                              'border-radius': '50%',
-                              'background-color': '#22C55E',
-                              'margin-left': '8px',
-                              'flex-shrink': 0,
-                            }}
-                          />
-                        </div>
-
-                        <div
-                          style={{
-                            'font-size': '12px',
-                            opacity: 0.78,
-                            'white-space': 'nowrap',
-                            overflow: 'hidden',
-                            'text-overflow': 'ellipsis',
-                          }}
-                        >
-                          {channel.currentProgram
-                            ? `${formatClockHHMM(channel.currentProgram.startDate)}-${formatClockHHMM(
-                                channel.currentProgram.endDate,
-                              )} · ${channel.currentProgram.name}`
-                            : 'Transmisión en directo'}
-                        </div>
-
-                        <Show when={progress() !== null}>
-                          <div class="jx-epg-progress-track" style={{ height: '3px', margin: '4px 0 0 0' }}>
-                            <div
-                              class="jx-epg-progress-fill"
-                              style={{
-                                width: `${Math.max(3, Math.round((progress() ?? 0) * 100))}%`,
-                              }}
-                            />
-                          </div>
-                        </Show>
-                      </div>
-                    </div>
-                  );
+              <div
+                style={{
+                  position: 'relative',
+                  width: '100%',
+                  height: `${channelWindow().totalHeight}px`,
+                  'flex-shrink': 0,
                 }}
-              </For>
+              >
+                <For each={visibleChannels()}>
+                  {(channel, localIdx) => {
+                    const actualIndex = () => channelWindow().startIndex + localIdx();
+                    const rowFocus = useSpatialFocusable({
+                      id: `livetv-ch-${channel.id}`,
+                      group: 'livetv-channels',
+                      onFocus: () => {
+                        setSelectedChannelId(channel.id);
+                        ensureChannelVisible(actualIndex());
+                      },
+                      onSelect: () => void tuneChannel(channel),
+                    });
+                    const isSelected = () => selectedChannel()?.id === channel.id;
+                    const progress = () =>
+                      computeProgramProgress(
+                        channel.currentProgram?.startDate,
+                        channel.currentProgram?.endDate,
+                        new Date(nowMs()),
+                      );
+                    const chNum = () =>
+                      channel.channelNumber?.trim() || String(actualIndex() + 1);
+
+                    return (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          height: `${LIVE_TV_ROW_HEIGHT}px`,
+                          transform: `translate3d(0, ${actualIndex() * LIVE_TV_ROW_STRIDE}px, 0)`,
+                          'will-change': 'transform',
+                        }}
+                      >
+                        <div
+                          ref={rowFocus.setRef}
+                          role="button"
+                          tabIndex={-1}
+                          class={`jx-channel-row ${isSelected() ? 'jx-channel-row--selected' : ''
+                            } ${rowFocus.isFocused() ? 'jx-channel-row--focused' : ''}`}
+                          style={{
+                            height: '100%',
+                            'margin-bottom': '0',
+                          }}
+                          onMouseEnter={rowFocus.onMouseEnter}
+                          onClick={rowFocus.onClick}
+                        >
+                          <span class="jx-channel-num">{chNum()}</span>
+                          <Show
+                            when={channel.images.primary}
+                            fallback={
+                              <span
+                                class="jx-channel-logo"
+                                style={{
+                                  display: 'inline-flex',
+                                  'align-items': 'center',
+                                  'justify-content': 'center',
+                                }}
+                              >
+                                <IconTv size={18} />
+                              </span>
+                            }
+                          >
+                            {(logoUrl) => (
+                              <img
+                                class="jx-channel-logo"
+                                src={logoUrl()}
+                                alt={channel.displayName}
+                                loading="lazy"
+                              />
+                            )}
+                          </Show>
+
+                          <div style={{ flex: 1, 'min-width': 0 }}>
+                            <div style={{ display: 'flex', 'align-items': 'center' }}>
+                              <span
+                                style={{
+                                  'font-size': '15px',
+                                  'font-weight': '700',
+                                  'white-space': 'nowrap',
+                                  overflow: 'hidden',
+                                  'text-overflow': 'ellipsis',
+                                }}
+                              >
+                                {channel.displayName}
+                              </span>
+                              <Show when={channel.favorite}>
+                                <span
+                                  style={{
+                                    'margin-left': '6px',
+                                    display: 'inline-flex',
+                                    color: 'var(--jx-yellow)',
+                                  }}
+                                >
+                                  <IconStar size={12} filled />
+                                </span>
+                              </Show>
+                              <span
+                                style={{
+                                  width: '7px',
+                                  height: '7px',
+                                  'border-radius': '50%',
+                                  'background-color': '#22C55E',
+                                  'margin-left': '8px',
+                                  'flex-shrink': 0,
+                                }}
+                              />
+                            </div>
+
+                            <div
+                              style={{
+                                'font-size': '12px',
+                                opacity: 0.78,
+                                'white-space': 'nowrap',
+                                overflow: 'hidden',
+                                'text-overflow': 'ellipsis',
+                              }}
+                            >
+                              {channel.currentProgram
+                                ? `${formatClockHHMM(channel.currentProgram.startDate)}-${formatClockHHMM(
+                                  channel.currentProgram.endDate,
+                                )} · ${channel.currentProgram.name}`
+                                : 'Transmisión en directo'}
+                            </div>
+
+                            <Show when={progress() !== null}>
+                              <div class="jx-epg-progress-track" style={{ height: '3px', margin: '4px 0 0 0' }}>
+                                <div
+                                  class="jx-epg-progress-fill"
+                                  style={{
+                                    width: `${Math.max(3, Math.round((progress() ?? 0) * 100))}%`,
+                                  }}
+                                />
+                              </div>
+                            </Show>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
             </Show>
           </div>
 
@@ -576,8 +761,8 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                           <span style={{ 'font-size': '12px', color: 'var(--jx-on-surface-variant)' }}>
                             {ch().currentProgram?.startDate && ch().currentProgram?.endDate
                               ? `${formatClockHHMM(ch().currentProgram?.startDate)} - ${formatClockHHMM(
-                                  ch().currentProgram?.endDate,
-                                )}`
+                                ch().currentProgram?.endDate,
+                              )}`
                               : 'EN VIVO'}
                             {progress() !== null ? ` (${Math.round((progress() ?? 0) * 100)}%)` : ''}
                           </span>
@@ -621,7 +806,10 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                             'margin-bottom': '4px',
                           }}
                         >
-                          ⏭ A CONTINUACIÓN
+                          <span class="jx-icon-inline">
+                            <IconSkipForward size={13} />
+                            A CONTINUACIÓN
+                          </span>
                         </div>
                         <Show
                           when={ch().nextProgram}
@@ -635,8 +823,8 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                             <div style={{ 'font-size': '14px', 'font-weight': '600' }}>
                               {next().startDate && next().endDate
                                 ? `${formatClockHHMM(next().startDate)} - ${formatClockHHMM(
-                                    next().endDate,
-                                  )} · `
+                                  next().endDate,
+                                )} · `
                                 : ''}
                               {next().name}
                             </div>
@@ -649,14 +837,16 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                       <button
                         ref={watchNowFocus.setRef}
                         type="button"
-                        class={`jx-btn jx-btn--primary ${
-                          watchNowFocus.isFocused() ? 'jx-btn--focused' : ''
-                        }`}
+                        class={`jx-btn jx-btn--primary ${watchNowFocus.isFocused() ? 'jx-btn--focused' : ''
+                          }`}
                         style={{ flex: 1 }}
                         onMouseEnter={watchNowFocus.onMouseEnter}
                         onClick={watchNowFocus.onClick}
                       >
-                        ▶ Sintonizar ahora
+                        <span class="jx-icon-inline">
+                          <IconPlay size={16} />
+                          Sintonizar ahora
+                        </span>
                       </button>
                       <button
                         ref={favToggleFocus.setRef}
@@ -666,7 +856,10 @@ export const LiveTvScreen: Component<LiveTvScreenProps> = (props) => {
                         onMouseEnter={favToggleFocus.onMouseEnter}
                         onClick={favToggleFocus.onClick}
                       >
-                        {ch().favorite ? '★ Quitar fav' : '☆ Favorito'}
+                        <span class="jx-icon-inline">
+                          <IconStar size={16} filled={ch().favorite} />
+                          {ch().favorite ? 'Quitar fav' : 'Favorito'}
+                        </span>
                       </button>
                     </div>
                   </div>

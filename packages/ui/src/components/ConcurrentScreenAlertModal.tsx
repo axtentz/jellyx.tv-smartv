@@ -1,6 +1,7 @@
 import { onCleanup, onMount, type Component } from 'solid-js';
 import { defaultSpatialNav, type SpatialNavigationEngine } from '../spatial/spatialNav';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
+import { IconAlertCircle } from './JellyxIcons';
 
 export interface ConcurrentScreenAlertModalProps {
   readonly header: string;
@@ -72,8 +73,15 @@ export const ConcurrentScreenAlertModal: Component<ConcurrentScreenAlertModalPro
     >
       <div class="jx-modal jx-modal--amber">
         <div style={{ display: 'flex', 'align-items': 'center', 'margin-bottom': '14px' }}>
-          <span style={{ 'font-size': '22px', 'margin-right': '10px', color: '#FBBF24' }}>
-            ⚠
+          <span
+            style={{
+              display: 'inline-flex',
+              'align-items': 'center',
+              'margin-right': '10px',
+              color: '#FBBF24',
+            }}
+          >
+            <IconAlertCircle size={22} />
           </span>
           <span class="jx-amber-badge">{badgeLabel()}</span>
         </div>

@@ -121,7 +121,15 @@ describe('AvPlayEngine', () => {
     expect(mock.api.setStreamingProperty).toHaveBeenCalledWith('USER_AGENT', 'Jellyx-Tizen/0.1.7');
     expect(mock.api.setStreamingProperty).toHaveBeenCalledWith('ADAPTIVE_INFO', 'STARTBITRATE=HIGHEST');
     expect(mock.api.setDisplayRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
-    expect(mock.api.seekTo).toHaveBeenCalledWith(12_000);
+    expect(mock.api.setDisplayMethod).toHaveBeenCalledWith('PLAYER_DISPLAY_MODE_LETTER_BOX');
+    expect(mock.api.seekTo).not.toHaveBeenCalled();
+
+    engine.play();
+    expect(mock.api.seekTo).toHaveBeenCalledWith(
+      12_000,
+      expect.any(Function),
+      expect.any(Function),
+    );
 
     const tracks = engine.getTracks();
     expect(tracks).toHaveLength(3);
@@ -197,7 +205,11 @@ describe('AvPlayEngine', () => {
       isLiveTv: false,
     });
 
+    // Calling selectAudioTrack in READY state defers setSelectTrack until PLAYING/PAUSED
     engine.selectAudioTrack('audio:1');
+    expect(mock.api.setSelectTrack).not.toHaveBeenCalledWith('AUDIO', 1);
+
+    engine.play();
     expect(mock.api.setSelectTrack).toHaveBeenCalledWith('AUDIO', 1);
 
     engine.selectSubtitleTrack('subtitle:2');
@@ -210,5 +222,36 @@ describe('AvPlayEngine', () => {
     engine.destroy();
     expect(mock.api.stop).toHaveBeenCalled();
     expect(mock.api.close).toHaveBeenCalled();
+  });
+
+  it('falls back to mapJellyxStreamsToTracks(request.source) when getTotalTrackInfo() returns empty', async () => {
+    const mock = createMockAvPlay();
+    mock.api.getTotalTrackInfo = vi.fn(() => []);
+    const engine = new AvPlayEngine({ avplay: mock.api });
+
+    const sourceWithTracks: JellyxSource = {
+      id: 'src-fallback',
+      name: 'Fallback Tracks',
+      type: 'REMOTE',
+      path: 'https://jf.local/Videos/2/stream.mkv',
+      size: 2_000_000_000,
+      mediaStreams: [
+        { type: 'VIDEO', index: 0, codec: 'h264', width: 1920, height: 1080 },
+        { type: 'AUDIO', index: 1, codec: 'aac', language: 'jpn', title: 'Japanese' },
+        { type: 'SUBTITLE', index: 2, codec: 'ass', language: 'spa', title: 'Español', isExternal: true, path: 'https://jf.local/sub.ass' },
+      ],
+    };
+
+    await engine.load({
+      url: sourceWithTracks.path,
+      source: sourceWithTracks,
+      startPositionMs: 0,
+      isLiveTv: false,
+    });
+
+    const tracks = engine.getTracks();
+    expect(tracks).toHaveLength(3);
+    expect(tracks[1]).toMatchObject({ id: 'audio:1', type: 'audio', language: 'jpn', title: 'Japanese' });
+    expect(tracks[2]).toMatchObject({ id: 'subtitle:2', type: 'subtitle', language: 'spa', isExternal: true });
   });
 });

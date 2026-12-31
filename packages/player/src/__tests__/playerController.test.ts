@@ -265,7 +265,7 @@ describe('PlayerController', () => {
     expect(controller.getSnapshot().state).toBe('ERROR');
   });
 
-  it('handles Live TV 800 ms hard-reset reconnect (RECONNECTING) and MSE_LIVE_TV <-> NATIVE_VIDEO failover', async () => {
+  it('handles Live TV 3-attempt backoff reconnect [1000, 2500, 5000]ms and MSE_LIVE_TV <-> NATIVE_VIDEO failover', async () => {
     const mseEngines: FakeEngine[] = [];
     const nativeEngines: FakeEngine[] = [];
 
@@ -295,30 +295,61 @@ describe('PlayerController', () => {
     });
 
     expect(mseEngines).toHaveLength(1);
+    expect(controller.getReconnectCount()).toBe(0);
     expect(controller.getSnapshot().telemetry?.engine).toBe('MSE_LIVE_TV');
 
-    // First Live TV error -> RECONNECTING for 800 ms, then hard-reset on MSE_LIVE_TV
+    // Attempt 1: 1000 ms backoff
     mseEngines[0]!.emitError({
       code: 'MSE_NETWORK_ERROR',
-      message: 'Segment 504',
+      message: 'Segment 504 #1',
       category: 'network',
       recoverable: true,
     });
     expect(controller.getSnapshot().state).toBe('RECONNECTING');
-
-    await vi.advanceTimersByTimeAsync(799);
+    expect(controller.getReconnectCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(999);
     expect(mseEngines).toHaveLength(1);
-
     await vi.advanceTimersByTimeAsync(1);
     expect(mseEngines).toHaveLength(2);
 
-    // Second error (or watchdog stall at 8000 ms) -> failover MSE_LIVE_TV -> NATIVE_VIDEO
-    mseEngines[1]!.bufferedAheadMs = 100;
-    await vi.advanceTimersByTimeAsync(8000);
+    // Attempt 2: 2500 ms backoff
+    mseEngines[1]!.emitError({
+      code: 'MSE_NETWORK_ERROR',
+      message: 'Segment 504 #2',
+      category: 'network',
+      recoverable: true,
+    });
+    expect(controller.getReconnectCount()).toBe(2);
+    await vi.advanceTimersByTimeAsync(2499);
+    expect(mseEngines).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mseEngines).toHaveLength(3);
+
+    // Attempt 3: 5000 ms backoff
+    mseEngines[2]!.emitError({
+      code: 'MSE_NETWORK_ERROR',
+      message: 'Segment 504 #3',
+      category: 'network',
+      recoverable: true,
+    });
+    expect(controller.getReconnectCount()).toBe(3);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(mseEngines).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mseEngines).toHaveLength(4);
+
+    // Attempt 4 -> retries exhausted -> failover MSE_LIVE_TV -> NATIVE_VIDEO
+    mseEngines[3]!.emitError({
+      code: 'MSE_NETWORK_ERROR',
+      message: 'Segment 504 #4',
+      category: 'network',
+      recoverable: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(nativeEngines).toHaveLength(1);
     expect(controller.getSnapshot().telemetry?.engine).toBe('NATIVE_VIDEO');
-    expect(controller.getSnapshot().telemetry?.fallbackReason).toBe('LIVE_STALL_8S');
+    expect(controller.getSnapshot().telemetry?.fallbackReason).toBe('MSE_NETWORK_ERROR');
   });
 
   it('downgrades VOD 4K HDR to 1080p SDR on stall while preserving sessionAudioPref and sessionSubtitlePref', async () => {
@@ -495,7 +526,7 @@ describe('PlayerController', () => {
     ).rejects.toThrow(/concurrent screen limit/i);
   });
 
-  it('defers onReadyForAdjacentPreload strictly until READY/PLAYING and computes 30s fallback countdown', async () => {
+  it('defers onReadyForAdjacentPreload strictly until READY/PLAYING and computes 10s fallback countdown', async () => {
     const engines: FakeEngine[] = [];
     const onReadyForAdjacentPreload = vi.fn();
 
@@ -538,9 +569,12 @@ describe('PlayerController', () => {
     await controller.skipActiveSegment();
     expect(engines[0]!.seekCalls).toContain(45_000);
 
-    // No OUTRO segment -> automatic 30 s countdown at end of episode
+    // No OUTRO segment -> automatic 10 s countdown at end of episode
     engines[0]!.emit({ type: 'timeUpdate', positionMs: 1_170_500, durationMs: 1_200_000 });
-    expect(controller.getSnapshot().nextEpisodeCountdownSec).toBe(30);
+    expect(controller.getSnapshot().nextEpisodeCountdownSec).toBeNull();
+
+    engines[0]!.emit({ type: 'timeUpdate', positionMs: 1_190_500, durationMs: 1_200_000 });
+    expect(controller.getSnapshot().nextEpisodeCountdownSec).toBe(10);
 
     engines[0]!.emit({ type: 'timeUpdate', positionMs: 1_195_200, durationMs: 1_200_000 });
     expect(controller.getSnapshot().nextEpisodeCountdownSec).toBe(5);
@@ -824,5 +858,290 @@ describe('PlayerController', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(controller.getSnapshot().isBlockedByConcurrentLimit).toBe(true);
     expect(onConcurrentLimitBlocked).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails over VOD from AVPLAY_TIZEN to NATIVE_VIDEO on fatal codec error', async () => {
+    const avplayEngines: FakeEngine[] = [];
+    const nativeEngines: FakeEngine[] = [];
+
+    const controller = new PlayerController({
+      platformId: 'tizen',
+      capabilities: HIGH_END_CAPS,
+      engineFactories: {
+        avplay: () => {
+          const eng = new FakeEngine('AVPLAY_TIZEN');
+          avplayEngines.push(eng);
+          return eng;
+        },
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          nativeEngines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    await controller.load({
+      itemId: 'mov-tizen-codec',
+      itemType: 'movie',
+      title: 'Codec Failover Movie',
+      sources: [SOURCE_1080P_SDR],
+      resumePositionMs: 30_000,
+    });
+
+    expect(avplayEngines).toHaveLength(1);
+    expect(controller.getSnapshot().telemetry?.engine).toBe('AVPLAY_TIZEN');
+
+    avplayEngines[0]!.emit({ type: 'timeUpdate', positionMs: 45_000, durationMs: 1_800_000 });
+    avplayEngines[0]!.emitError({
+      code: 'AVPLAY_PLAYER_ERROR_NOT_SUPPORTED_FORMAT',
+      message: 'Unsupported codec',
+      category: 'codec',
+      recoverable: false,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(nativeEngines).toHaveLength(1);
+    expect(controller.getSnapshot().telemetry?.engine).toBe('NATIVE_VIDEO');
+    expect(controller.getSnapshot().telemetry?.fallbackReason).toBe(
+      'AVPLAY_PLAYER_ERROR_NOT_SUPPORTED_FORMAT',
+    );
+    expect(nativeEngines[0]!.loadedRequests[0]!.startPositionMs).toBe(45_000);
+  });
+
+  it('auto-initializes activeAudioTrackId from default audio track (or first audio track) on tracksChange', async () => {
+    const engines: FakeEngine[] = [];
+    const controller = new PlayerController({
+      platformId: 'browser',
+      capabilities: HIGH_END_CAPS,
+      engineFactories: {
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          engines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    await controller.load({
+      itemId: 'mov-audio-default',
+      itemType: 'movie',
+      title: 'Audio Default Movie',
+      sources: [SOURCE_1080P_SDR],
+    });
+
+    expect(controller.getSnapshot().activeAudioTrackId).toBeNull();
+    engines[0]!.emit({
+      type: 'tracksChange',
+      tracks: [
+        {
+          id: 'audio:1',
+          index: 1,
+          type: 'audio',
+          language: 'eng',
+          title: 'English',
+          codec: 'aac',
+          isExternal: false,
+          url: null,
+          isDefault: false,
+          isForced: false,
+        },
+        {
+          id: 'audio:2',
+          index: 2,
+          type: 'audio',
+          language: 'spa',
+          title: 'Español',
+          codec: 'aac',
+          isExternal: false,
+          url: null,
+          isDefault: true,
+          isForced: false,
+        },
+      ],
+    });
+
+    expect(controller.getSnapshot().activeAudioTrackId).toBe('audio:2');
+
+    // Also verifies fallback to first audio track when none is marked isDefault
+    await controller.load({
+      itemId: 'mov-audio-first',
+      itemType: 'movie',
+      title: 'Audio First Movie',
+      sources: [SOURCE_1080P_SDR],
+    });
+    engines[1]!.emit({
+      type: 'tracksChange',
+      tracks: [
+        {
+          id: 'audio:10',
+          index: 1,
+          type: 'audio',
+          language: 'jpn',
+          title: 'Japanese',
+          codec: 'aac',
+          isExternal: false,
+          url: null,
+          isDefault: false,
+          isForced: false,
+        },
+        {
+          id: 'audio:11',
+          index: 2,
+          type: 'audio',
+          language: 'eng',
+          title: 'English',
+          codec: 'aac',
+          isExternal: false,
+          url: null,
+          isDefault: false,
+          isForced: false,
+        },
+      ],
+    });
+    expect(controller.getSnapshot().activeAudioTrackId).toBe('audio:10');
+  });
+
+  it('seeds and preserves audioCodec, audioChannels, and container defaults across stateChange and timeUpdate', async () => {
+    const engines: FakeEngine[] = [];
+    const controller = new PlayerController({
+      platformId: 'browser',
+      capabilities: HIGH_END_CAPS,
+      engineFactories: {
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          engines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    const sourceWithAudioMeta: JellyxSource = {
+      ...SOURCE_1080P_SDR,
+      container: 'mkv',
+      mediaStreams: [
+        { type: 'VIDEO', codec: 'h264', width: 1920, height: 1080, bitRate: 7_500_000 },
+        { type: 'AUDIO', codec: 'eac3', channels: 6, language: 'spa', title: 'Español 5.1', index: 1 },
+      ],
+    };
+
+    await controller.load({
+      itemId: 'mov-meta',
+      itemType: 'movie',
+      title: 'Meta Movie',
+      sources: [sourceWithAudioMeta],
+    });
+
+    expect(controller.getSnapshot().telemetry).toMatchObject({
+      audioCodec: 'eac3',
+      audioChannels: 6,
+      container: 'mkv',
+    });
+
+    engines[0]!.emitReadyWithTracks();
+    expect(controller.getSnapshot().telemetry).toMatchObject({
+      audioCodec: 'eac3',
+      audioChannels: 6,
+      container: 'mkv',
+    });
+
+    engines[0]!.emit({ type: 'timeUpdate', positionMs: 5000, durationMs: 120_000 });
+    expect(controller.getSnapshot().telemetry).toMatchObject({
+      audioCodec: 'eac3',
+      audioChannels: 6,
+      container: 'mkv',
+    });
+  });
+
+  it('ignores NotAllowedError on engine.play() without triggering error handling, teardown, or reconnect loops', async () => {
+    const engines: FakeEngine[] = [];
+
+    const controller = new PlayerController({
+      platformId: 'browser',
+      capabilities: HIGH_END_CAPS,
+      engineFactories: {
+        mseLive: () => {
+          const eng = new FakeEngine('MSE_LIVE_TV');
+          eng.play = () => {
+            eng.playCalls += 1;
+            const err = new Error('play() failed because the user didn\'t interact with the document first');
+            err.name = 'NotAllowedError';
+            return Promise.reject(err);
+          };
+          engines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    await controller.load({
+      itemId: 'ch-autoplay',
+      itemType: 'channel',
+      title: 'Live Channel',
+      isLiveTv: true,
+      sources: [LIVE_SOURCE_1],
+    });
+
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(engines).toHaveLength(1);
+    expect(engines[0]!.playCalls).toBe(1);
+    expect(engines[0]!.stopCalls).toBe(0);
+    expect(engines[0]!.destroyCalls).toBe(0);
+    expect(controller.getReconnectCount()).toBe(0);
+    expect(controller.getSnapshot().state).not.toBe('ERROR');
+    expect(controller.getSnapshot().state).not.toBe('RECONNECTING');
+    expect(controller.getSnapshot().errorMessage).toBeNull();
+  });
+
+  it('does not fail over MSE_LIVE_TV to NATIVE_VIDEO on browser and reports origin error on exhausted HTTP 500', async () => {
+    const mseEngines: FakeEngine[] = [];
+    const nativeEngines: FakeEngine[] = [];
+
+    const controller = new PlayerController({
+      platformId: 'browser',
+      capabilities: HIGH_END_CAPS,
+      engineFactories: {
+        mseLive: () => {
+          const eng = new FakeEngine('MSE_LIVE_TV');
+          mseEngines.push(eng);
+          return eng;
+        },
+        nativeVideo: () => {
+          const eng = new FakeEngine('NATIVE_VIDEO');
+          nativeEngines.push(eng);
+          return eng;
+        },
+      },
+    });
+
+    await controller.load({
+      itemId: 'ch-browser-500',
+      itemType: 'channel',
+      title: 'Live 500',
+      isLiveTv: true,
+      sources: [LIVE_SOURCE_1],
+    });
+
+    for (let i = 0; i < 4; i += 1) {
+      mseEngines[i]!.emitError({
+        code: 'MSE_NETWORK_ERROR',
+        message: 'manifestLoadError',
+        category: 'network',
+        recoverable: true,
+        httpStatus: 500,
+      });
+      if (i < 3) {
+        await vi.advanceTimersByTimeAsync(5_000);
+      }
+    }
+
+    expect(nativeEngines).toHaveLength(0);
+    expect(controller.getSnapshot().telemetry?.engine).toBe('MSE_LIVE_TV');
+    expect(controller.getSnapshot().state).toBe('ERROR');
+    expect(controller.getSnapshot().errorMessage).toBe(
+      'El canal no tiene señal disponible en este momento (error del origen).',
+    );
   });
 });

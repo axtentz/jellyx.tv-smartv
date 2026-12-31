@@ -1,7 +1,8 @@
 import { createRoot } from 'solid-js';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getPerformanceBudget } from '@jellyx/core';
-import { createAppStore } from '../state/appStore';
+import type { UiPreferencesService, UserPreferences } from '../serviceContracts';
+import { DEFAULT_USER_PREFERENCES, createAppStore } from '../state/appStore';
 import { computeVirtualRowWindow, getRowOverscanForTier } from '../components/VirtualRow';
 import { computeVirtualGridWindow, getGridRowOverscanForTier } from '../components/VirtualGrid';
 
@@ -189,5 +190,175 @@ describe('appStore', () => {
     expect(gridWin.startIndex).toBe(0);
     expect(gridWin.endIndex).toBe(19); // rows 0..3 => 4 rows * 5 cols = 20 items
     expect(gridWin.totalHeight).toBe(20 * 320);
+  });
+
+  it('hydrates UserPreferences and auto-saves preference setters via UiPreferencesService', async () => {
+    const stored: Partial<UserPreferences> = {
+      themeMode: 'light',
+      accent: 'emerald',
+      subtitleAssMode: 'vtt_lite',
+      seekIncrementSec: 30,
+      autoSkipIntro: true,
+      homeShowLiveTv: false,
+      librarySortOrder: 'Descending',
+    };
+    const save = vi.fn(async (patch: Partial<UserPreferences>) => {
+      Object.assign(stored, patch);
+    });
+    const load = vi.fn(async () => ({ ...stored }));
+    const preferencesService: UiPreferencesService = { load, save };
+
+    let resolveSync: (() => void) | undefined;
+    const done = new Promise<void>((resolve) => {
+      resolveSync = resolve;
+    });
+
+    createRoot((dispose) => {
+      const store = createAppStore({
+        initialRoute: { name: 'home' },
+        initialPreferences: {
+          themeMode: 'light',
+          seekIncrementSec: 15,
+        },
+        preferencesService,
+      });
+
+      expect(store.state.themeMode).toBe('light');
+      expect(store.state.preferences.seekIncrementSec).toBe(15);
+      expect(store.state.preferences.homeShowContinueWatching).toBe(
+        DEFAULT_USER_PREFERENCES.homeShowContinueWatching,
+      );
+
+      // Mutate accent before async load resolves -> dirty key must not be overwritten
+      store.setAccent('purple');
+      expect(store.state.accent).toBe('purple');
+      expect(store.state.preferences.accent).toBe('purple');
+      expect(save).toHaveBeenCalledWith({ accent: 'purple' });
+
+      void Promise.resolve().then(() => {
+        expect(load).toHaveBeenCalledTimes(1);
+        expect(store.state.accent).toBe('purple');
+        expect(store.state.subtitleAssMode).toBe('vtt_lite');
+        expect(store.state.preferences.seekIncrementSec).toBe(30);
+        expect(store.state.preferences.autoSkipIntro).toBe(true);
+        expect(store.state.preferences.homeShowLiveTv).toBe(false);
+        expect(store.state.preferences.librarySortOrder).toBe('Descending');
+
+        store.setThemeMode('dark');
+        store.setSubtitleAssMode('auto');
+        store.setPreference('autoSkipOutro', true);
+        store.updatePreferences({
+          preferredAudioLanguage: 'spa',
+          librarySortBy: 'DateCreated',
+        });
+
+        expect(store.state.themeMode).toBe('dark');
+        expect(store.state.subtitleAssMode).toBe('auto');
+        expect(store.state.preferences.autoSkipOutro).toBe(true);
+        expect(store.state.preferences.preferredAudioLanguage).toBe('spa');
+        expect(store.state.preferences.librarySortBy).toBe('DateCreated');
+        expect(save).toHaveBeenCalledWith({ themeMode: 'dark' });
+        expect(save).toHaveBeenCalledWith({ subtitleAssMode: 'auto' });
+        expect(save).toHaveBeenCalledWith({ autoSkipOutro: true });
+        expect(save).toHaveBeenCalledWith({
+          preferredAudioLanguage: 'spa',
+          librarySortBy: 'DateCreated',
+        });
+
+        dispose();
+        resolveSync?.();
+      });
+    });
+
+    await done;
+  });
+
+  it('does not unconditionally enable isHdrActive in setPlatformInfo() when device has HDR capabilities', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'home' } });
+      expect(store.state.isHdrActive).toBe(false);
+
+      store.setPlatformInfo({
+        platformId: 'webos',
+        displayName: 'LG OLED TV',
+        capabilities: {
+          supportsDolbyVision: true,
+          supportsHdr10Plus: true,
+          supportsHdr10: true,
+          supports4kHevcHw: true,
+          isLowRamDevice: false,
+          totalRamMb: 4096,
+          supportsTrueHd: true,
+          supportsDts: true,
+          supportsAtmos: true,
+          requiresMp4ForDolbyVision: true,
+        },
+      });
+
+      expect(store.state.isHdrActive).toBe(false);
+      expect(store.state.platformState.capabilities.supportsDolbyVision).toBe(true);
+      expect(store.state.platformState.ramTier).toBe('HIGH');
+
+      dispose();
+    });
+  });
+
+  it('populates session userName and server name on setSession() and clears cleanly on logout', () => {
+    createRoot((dispose) => {
+      const store = createAppStore({ initialRoute: { name: 'home' } });
+
+      expect(store.state.session.isAuthenticated).toBe(false);
+      expect(store.state.session.userName).toBeNull();
+      expect(store.state.session.server).toBeNull();
+
+      store.setSession(
+        {
+          serverId: 'srv-1',
+          name: 'Jellyx Home Server',
+          addresses: ['http://192.168.1.10:8096'],
+          activeAddress: 'http://192.168.1.10:8096',
+          isOfflinePlaceholder: false,
+          user: {
+            id: 'user-1',
+            name: 'axel',
+            accessToken: 'tok-abc',
+          },
+        },
+        false,
+      );
+
+      expect(store.state.session.isAuthenticated).toBe(true);
+      expect(store.state.session.userName).toBe('axel');
+      expect(store.state.session.server?.name).toBe('Jellyx Home Server');
+      expect(store.state.session.isOfflineFallback).toBe(false);
+
+      store.setSession(null);
+      expect(store.state.session.isAuthenticated).toBe(false);
+      expect(store.state.session.userName).toBeNull();
+      expect(store.state.session.server).toBeNull();
+
+      store.setSession(
+        {
+          serverId: 'srv-1',
+          name: 'Jellyx Home Server',
+          addresses: ['http://192.168.1.10:8096'],
+          activeAddress: 'http://192.168.1.10:8096',
+          isOfflinePlaceholder: false,
+          user: {
+            id: 'user-1',
+            name: 'axel',
+            accessToken: 'tok-abc',
+          },
+        },
+        false,
+      );
+      store.clearSession();
+      expect(store.state.session.isAuthenticated).toBe(false);
+      expect(store.state.session.userName).toBeNull();
+      expect(store.state.session.server).toBeNull();
+      expect(store.state.currentRoute.name).toBe('setup');
+
+      dispose();
+    });
   });
 });

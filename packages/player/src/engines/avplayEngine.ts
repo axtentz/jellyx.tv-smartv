@@ -12,6 +12,7 @@ import {
   buildBaseTelemetry,
   createEngineError,
   EngineEventBus,
+  mapJellyxStreamsToTracks,
 } from './baseEngine';
 
 export interface AvPlayTrackInfo {
@@ -181,6 +182,8 @@ export class AvPlayEngine implements PlayerEngineAdapter {
   private tracks: PlaybackTrack[] = [];
   private currentRequest: EngineLoadRequest | null = null;
   private telemetry: PlayerTelemetry = buildBaseTelemetry('AVPLAY_TIZEN', null);
+  private pendingAudioTrackId: string | null = null;
+  private pendingInitialSeekMs = 0;
   private destroyed = false;
 
   constructor(options: AvPlayEngineOptions = {}) {
@@ -258,10 +261,22 @@ export class AvPlayEngine implements PlayerEngineAdapter {
       }
     }
 
+    if (mapped.length === 0 && this.currentRequest?.source) {
+      const fromSource = mapJellyxStreamsToTracks(this.currentRequest.source);
+      for (let i = 0; i < fromSource.length; i += 1) {
+        mapped.push(fromSource[i]!);
+      }
+    }
+
     if (this.currentRequest?.externalSubtitles) {
       for (let i = 0; i < this.currentRequest.externalSubtitles.length; i += 1) {
         const ext = this.currentRequest.externalSubtitles[i]!;
-        mapped.push(ext);
+        const exists = mapped.some(
+          (t) => t.type === 'subtitle' && t.isExternal && t.index === ext.index,
+        );
+        if (!exists) {
+          mapped.push(ext);
+        }
       }
     }
 
@@ -328,11 +343,28 @@ export class AvPlayEngine implements PlayerEngineAdapter {
     this.isBuffering = false;
     this.bufferingProgressPercent = 0;
     this.tracks = [];
+    this.pendingAudioTrackId = null;
+    this.pendingInitialSeekMs =
+      request.startPositionMs > 0 ? Math.round(request.startPositionMs) : 0;
     this.telemetry = buildBaseTelemetry('AVPLAY_TIZEN', request);
     this.setState('LOADING');
 
     api.open(request.url);
     this.isOpen = true;
+
+    const rect = this.displayRect ?? {
+      x: 0,
+      y: 0,
+      width: (typeof window !== 'undefined' && window.innerWidth) || 1920,
+      height: (typeof window !== 'undefined' && window.innerHeight) || 1080,
+    };
+    if (typeof api.setDisplayRect === 'function') {
+      api.setDisplayRect(rect.x, rect.y, rect.width, rect.height);
+    }
+    const displayMethod = this.displayMethod ?? 'PLAYER_DISPLAY_MODE_LETTER_BOX';
+    if (typeof api.setDisplayMethod === 'function') {
+      api.setDisplayMethod(displayMethod);
+    }
 
     const userAgent = request.userAgent ?? this.defaultUserAgent;
     if (userAgent && typeof api.setStreamingProperty === 'function') {
@@ -347,18 +379,6 @@ export class AvPlayEngine implements PlayerEngineAdapter {
         : undefined);
     if (adaptiveInfo && typeof api.setStreamingProperty === 'function') {
       api.setStreamingProperty('ADAPTIVE_INFO', adaptiveInfo);
-    }
-
-    if (this.displayRect && typeof api.setDisplayRect === 'function') {
-      api.setDisplayRect(
-        this.displayRect.x,
-        this.displayRect.y,
-        this.displayRect.width,
-        this.displayRect.height,
-      );
-    }
-    if (this.displayMethod && typeof api.setDisplayMethod === 'function') {
-      api.setDisplayMethod(this.displayMethod);
     }
 
     api.setListener({
@@ -383,6 +403,7 @@ export class AvPlayEngine implements PlayerEngineAdapter {
         this.bus.emit({ type: 'buffering', isBuffering: false, progressPercent: 100 });
         if (this.state === 'BUFFERING') {
           this.setState('PLAYING');
+          this.flushPendingSeekAndAudio(api);
         }
       },
       oncurrentplaytime: (currentTimeMs: number) => {
@@ -424,13 +445,6 @@ export class AvPlayEngine implements PlayerEngineAdapter {
       const onPrepared = () => {
         this.syncTracksAndStreamInfo(api);
         this.setState('READY');
-        if (request.startPositionMs > 0) {
-          try {
-            api.seekTo(request.startPositionMs);
-          } catch {
-            // Best-effort initial seek
-          }
-        }
         resolve();
       };
 
@@ -457,16 +471,60 @@ export class AvPlayEngine implements PlayerEngineAdapter {
     });
   }
 
+  private flushPendingAudioTrack(api: AvPlayNativeApi): void {
+    if (
+      this.pendingAudioTrackId !== null &&
+      (this.state === 'PLAYING' || this.state === 'PAUSED')
+    ) {
+      const trackId = this.pendingAudioTrackId;
+      this.pendingAudioTrackId = null;
+      const track = this.tracks.find((t) => t.id === trackId && t.type === 'audio');
+      if (track && typeof api.setSelectTrack === 'function') {
+        try {
+          api.setSelectTrack('AUDIO', track.index);
+        } catch {
+          // Ignore transient native audio track selection errors
+        }
+      }
+    }
+  }
+
+  private flushPendingSeekAndAudio(api: AvPlayNativeApi): void {
+    if (
+      this.pendingInitialSeekMs > 0 &&
+      (this.state === 'PLAYING' || this.state === 'PAUSED')
+    ) {
+      const targetMs = this.pendingInitialSeekMs;
+      this.pendingInitialSeekMs = 0;
+      try {
+        api.seekTo(
+          targetMs,
+          () => {
+            this.currentTimeMs = targetMs;
+          },
+          () => {
+            // Ignore deferred initial seek errors
+          },
+        );
+      } catch {
+        // Best-effort deferred initial seek
+      }
+    }
+    this.flushPendingAudioTrack(api);
+  }
+
   play(): void {
     const api = this.requireAvPlay();
     api.play();
     this.setState('PLAYING');
+    this.flushPendingSeekAndAudio(api);
   }
 
   pause(): void {
     const api = this.requireAvPlay();
     api.pause();
     this.setState('PAUSED');
+    this.flushPendingAudioTrack(api);
   }
 
   stop(): void {
@@ -485,6 +543,7 @@ export class AvPlayEngine implements PlayerEngineAdapter {
   async seekTo(positionMs: number): Promise<void> {
     const api = this.requireAvPlay();
     const clamped = Math.max(0, Math.round(positionMs));
+    this.pendingInitialSeekMs = 0;
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       const done = () => {
@@ -520,6 +579,11 @@ export class AvPlayEngine implements PlayerEngineAdapter {
     const api = this.requireAvPlay();
     const track = this.tracks.find((t) => t.id === trackId && t.type === 'audio');
     if (!track || typeof api.setSelectTrack !== 'function') return;
+    if (this.state !== 'PLAYING' && this.state !== 'PAUSED') {
+      this.pendingAudioTrackId = trackId;
+      return;
+    }
+    this.pendingAudioTrackId = null;
     api.setSelectTrack('AUDIO', track.index);
   }
 

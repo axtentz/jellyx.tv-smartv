@@ -45,6 +45,9 @@ export default defineConfig({
           if (id.includes('node_modules/solid-js')) {
             return 'vendor-solid';
           }
+          if (id.includes('node_modules/hls.js')) {
+            return 'vendor-hls';
+          }
           return undefined;
         },
       },

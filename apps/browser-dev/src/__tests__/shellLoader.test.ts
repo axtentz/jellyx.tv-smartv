@@ -242,4 +242,122 @@ describe('ShellLoader 24h OTA, persistence, and automatic rollback', () => {
     expect(installRes.reason).toBe('disabled');
     expect(fetchFn).not.toHaveBeenCalled();
   });
+
+  it('forwards { force: true } in toUiUpdaterService().checkForUpdate(opts) and compares cached pendingUpdate against active bundle', async () => {
+    let clockMs = 1_700_000_000_000;
+    const store = new MemoryStore({ now: () => clockMs });
+    const bundleJs = 'window.__JELLYX_SHELL__="0.2.0";';
+    const bundleSha = nodeSha256(bundleJs);
+
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url.includes('manifest.json')) {
+        return jsonResponse({
+          tizen: {
+            versionName: '0.2.0',
+            versionCode: 20,
+            bundleUrl: 'https://cdn.jellyx.tv/tizen/bundle-0.2.0.js',
+            sha256: bundleSha,
+            releaseNotes: 'JS bundle update',
+            mandatory: false,
+          },
+        });
+      }
+      return textResponse(bundleJs);
+    });
+
+    const loader = new ShellLoader({
+      platformId: 'tizen',
+      currentVersionName: '0.1.7',
+      currentVersionCode: 17,
+      store,
+      manifestUrl: 'https://cdn.jellyx.tv/manifest.json',
+      fetchFn,
+      nowMs: () => clockMs,
+      subtleCrypto: null,
+    });
+
+    const updater = loader.toUiUpdaterService();
+    const initial = await updater.checkForUpdate();
+    expect(initial?.versionName).toBe('0.2.0');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // Within 24h without force -> cached result
+    clockMs += 1_000;
+    expect((await updater.checkForUpdate())?.versionName).toBe('0.2.0');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // Passing { force: true } bypasses 24h cache
+    expect((await updater.checkForUpdate({ force: true }))?.versionName).toBe('0.2.0');
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+
+    // Install 0.2.0 -> active bundle is now 0.2.0; cached pendingUpdate 0.2.0 must return null
+    await updater.installUpdate?.(initial!);
+    expect((await loader.getActiveBundle())?.versionName).toBe('0.2.0');
+    clockMs += 1_000;
+    expect(await updater.checkForUpdate()).toBeNull();
+  });
+
+  it('treats binary .wgt/.ipk packageUrl updates as informational manual-install notifications without UTF-8 decoding', async () => {
+    const store = new MemoryStore();
+    const fetchFn = vi.fn(async () =>
+      jsonResponse({
+        tizen: {
+          versionName: '0.2.5',
+          versionCode: 25,
+          packageUrl: 'https://github.com/kevinaxelerazo/jellyx.tv/releases/download/v0.2.5/jellyx-tizen.wgt',
+          releaseNotes: 'Paquete Tizen .wgt',
+          mandatory: false,
+        },
+        webos: {
+          versionName: '0.2.5',
+          versionCode: 25,
+          packageUrl: 'https://github.com/kevinaxelerazo/jellyx.tv/releases/download/v0.2.5/jellyx-webos.ipk',
+          releaseNotes: 'Paquete webOS .ipk',
+          mandatory: false,
+        },
+      }),
+    );
+
+    const tizenLoader = new ShellLoader({
+      platformId: 'tizen',
+      currentVersionName: '0.1.7',
+      currentVersionCode: 17,
+      store,
+      manifestUrl: 'https://cdn.jellyx.tv/manifest.json',
+      fetchFn,
+    });
+
+    const wgtUpdate = await tizenLoader.checkForUpdate({ force: true });
+    expect(wgtUpdate?.versionName).toBe('0.2.5');
+    expect(wgtUpdate?.packageUrl).toContain('.wgt');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // installUpdate must NOT fetch or decode .wgt as UTF-8 JS bundle
+    const wgtResult = await tizenLoader.installUpdate(wgtUpdate!);
+    expect(wgtResult).toEqual({
+      ok: false,
+      rolledBack: false,
+      reason: 'manual-install-required',
+    });
+    expect(await tizenLoader.getActiveBundle()).toBeNull();
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+
+    // toUiUpdaterService().installUpdate resolves cleanly for manual-install packages
+    await expect(tizenLoader.toUiUpdaterService().installUpdate?.(wgtUpdate!)).resolves.toBeUndefined();
+
+    // Same for webOS .ipk
+    const webosLoader = new ShellLoader({
+      platformId: 'webos',
+      currentVersionName: '0.1.7',
+      currentVersionCode: 17,
+      store,
+      manifestUrl: 'https://cdn.jellyx.tv/manifest.json',
+      fetchFn,
+    });
+    const ipkUpdate = await webosLoader.checkForUpdate({ force: true });
+    expect(ipkUpdate?.packageUrl).toContain('.ipk');
+    const ipkResult = await webosLoader.installUpdate(ipkUpdate!);
+    expect(ipkResult.reason).toBe('manual-install-required');
+    expect(await webosLoader.getActiveBundle()).toBeNull();
+  });
 });

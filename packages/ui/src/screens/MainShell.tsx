@@ -1,5 +1,14 @@
 import { For, Show, type Component, type JSX } from 'solid-js';
+import {
+  IconGenres,
+  IconHome,
+  IconLibrary,
+  IconSearch,
+  IconTv,
+  IconUser,
+} from '../components/JellyxIcons';
 import { JellyxLoadingLogo } from '../components/JellyxLoadingLogo';
+import { JellyxLogoMark } from '../components/JellyxLogoMark';
 import { useAppStore, type MainTabId } from '../state/appStore';
 import { useSpatialFocusable } from '../spatial/useSpatialFocusable';
 import { STREAMING_PLATFORM_SHORTCUTS } from '../utils/uiHelpers';
@@ -11,15 +20,15 @@ export interface MainShellProps {
 interface TabDef {
   readonly id: MainTabId;
   readonly label: string;
-  readonly icon: string;
+  readonly renderIcon: () => JSX.Element;
 }
 
 const TABS: readonly TabDef[] = [
-  { id: 'search', label: 'Buscar', icon: '🔍' },
-  { id: 'home', label: 'Inicio', icon: '🏠' },
-  { id: 'libraries', label: 'Bibliotecas', icon: '📚' },
-  { id: 'livetv', label: 'TV en Vivo', icon: '📺' },
-  { id: 'genres', label: 'Géneros', icon: '🎭' },
+  { id: 'search', label: 'Buscar', renderIcon: () => <IconSearch size={18} /> },
+  { id: 'home', label: 'Inicio', renderIcon: () => <IconHome size={18} /> },
+  { id: 'libraries', label: 'Bibliotecas', renderIcon: () => <IconLibrary size={18} /> },
+  { id: 'livetv', label: 'TV en Vivo', renderIcon: () => <IconTv size={18} /> },
+  { id: 'genres', label: 'Géneros', renderIcon: () => <IconGenres size={18} /> },
 ];
 
 export const MainShell: Component<MainShellProps> = (props) => {
@@ -31,16 +40,15 @@ export const MainShell: Component<MainShellProps> = (props) => {
     onSelect: () => store.navigate({ name: 'settings' }),
   });
 
+  const profileLabel = () => store.state.session.userName ?? 'Ajustes';
+
   return (
     <div class="jx-shell">
       <header class="jx-topbar">
         <div class="jx-brand">
-          <svg width="30" height="30" viewBox="0 0 64 64" fill="none">
-            <rect width="64" height="64" rx="14" fill="var(--jx-primary-container)" />
-            <polygon points="24,18 48,32 24,46" fill="var(--jx-primary)" />
-          </svg>
+          <JellyxLogoMark size={32} />
           <span class="jx-brand-title">
-            JELLYX<span style={{ color: 'var(--jx-primary)' }}>.TV</span>
+            JellyX<span style={{ color: 'var(--jx-primary)' }}>.tv</span>
           </span>
         </div>
 
@@ -63,7 +71,9 @@ export const MainShell: Component<MainShellProps> = (props) => {
                   onMouseEnter={tabFocus.onMouseEnter}
                   onClick={tabFocus.onClick}
                 >
-                  <span style={{ 'margin-right': '7px' }}>{tab.icon}</span>
+                  <span style={{ display: 'inline-flex', 'margin-right': '7px' }}>
+                    {tab.renderIcon()}
+                  </span>
                   <span>{tab.label}</span>
                 </button>
               );
@@ -78,12 +88,13 @@ export const MainShell: Component<MainShellProps> = (props) => {
           <button
             ref={settingsBtn.setRef}
             type="button"
-            class={`jx-btn ${settingsBtn.isFocused() ? 'jx-btn--focused' : ''}`}
-            style={{ padding: '8px 16px', 'font-size': '14px' }}
+            class={`jx-profile-btn ${settingsBtn.isFocused() ? 'jx-profile-btn--focused' : ''}`}
+            title={profileLabel()}
+            aria-label={profileLabel()}
             onMouseEnter={settingsBtn.onMouseEnter}
             onClick={settingsBtn.onClick}
           >
-            ⚙ {store.state.session.userName ?? 'Ajustes'}
+            <IconUser size={18} />
           </button>
         </div>
       </header>

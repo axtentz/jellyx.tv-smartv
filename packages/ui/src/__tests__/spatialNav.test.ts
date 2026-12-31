@@ -143,4 +143,67 @@ describe('SpatialNavigationEngine', () => {
     expect(nav.activateCurrent()).toBe(true);
     expect(onSelectB).toHaveBeenCalledTimes(1);
   });
+
+  it('does not call DOM focus() on <input>/<textarea> during focusById/move, and focuses only on activateCurrent()', () => {
+    const nav = new SpatialNavigationEngine();
+    const inputFocus = vi.fn();
+    const inputBlur = vi.fn();
+    const onInputSelect = vi.fn();
+    const textareaFocus = vi.fn();
+    const textareaBlur = vi.fn();
+    const btnFocus = vi.fn();
+
+    nav.register({
+      id: 'btn-top',
+      group: 'form',
+      rect: { left: 0, top: 0, width: 200, height: 50 },
+      element: { tagName: 'BUTTON', focus: btnFocus },
+    });
+    nav.register({
+      id: 'username-input',
+      group: 'form',
+      rect: { left: 0, top: 70, width: 200, height: 50 },
+      element: { tagName: 'INPUT', focus: inputFocus, blur: inputBlur },
+      onSelect: onInputSelect,
+    });
+    nav.register({
+      id: 'notes-textarea',
+      group: 'form',
+      rect: { left: 0, top: 140, width: 200, height: 80 },
+      element: { tagName: 'TEXTAREA', focus: textareaFocus, blur: textareaBlur },
+    });
+
+    // Focusing a regular button calls DOM focus()
+    expect(nav.focusById('btn-top')).toBe(true);
+    expect(btnFocus).toHaveBeenCalledTimes(1);
+
+    // Moving via D-pad onto <input> updates spatial focus without calling DOM focus()
+    expect(nav.move('DOWN')).toBe('username-input');
+    expect(nav.getFocusedId()).toBe('username-input');
+    expect(inputFocus).not.toHaveBeenCalled();
+
+    // Direct focusById on <textarea> blurs previous <input> and avoids DOM focus() on <textarea>
+    expect(nav.focusById('notes-textarea')).toBe(true);
+    expect(inputBlur).toHaveBeenCalledTimes(1);
+    expect(textareaFocus).not.toHaveBeenCalled();
+
+    // SELECT / activateCurrent() focuses the <textarea> DOM element
+    expect(nav.activateCurrent()).toBe(true);
+    expect(textareaFocus).toHaveBeenCalledTimes(1);
+
+    // Moving back UP blurs the previous <textarea> and does not focus <input>
+    expect(nav.move('UP')).toBe('username-input');
+    expect(textareaBlur).toHaveBeenCalledTimes(1);
+    expect(inputFocus).not.toHaveBeenCalled();
+
+    // SELECT / activateCurrent() on <input> focuses DOM element and triggers onSelect
+    expect(nav.activateCurrent()).toBe(true);
+    expect(inputFocus).toHaveBeenCalledTimes(1);
+    expect(onInputSelect).toHaveBeenCalledTimes(1);
+
+    // Moving back to button blurs the <input>
+    expect(nav.move('UP')).toBe('btn-top');
+    expect(inputBlur).toHaveBeenCalledTimes(2);
+    expect(btnFocus).toHaveBeenCalledTimes(2);
+  });
 });

@@ -193,4 +193,37 @@ describe('NativeVideoEngine', () => {
     expect(mock.calls).toEqual(['pause', 'removeAttribute:src', 'load']);
     expect(mock.video.src).toBe('');
   });
+
+  it('retries initial currentTime seek on canplay if currentTime remained 0 after loadedmetadata', async () => {
+    const mock = createMockVideoElement();
+    let rawCurrentTime = 0;
+    let blockSeekOnMetadata = true;
+    Object.defineProperty(mock.video, 'currentTime', {
+      get: () => rawCurrentTime,
+      set: (val: number) => {
+        if (!blockSeekOnMetadata) {
+          rawCurrentTime = val;
+        }
+      },
+      configurable: true,
+    });
+
+    const engine = new NativeVideoEngine({ videoElement: mock.video });
+    await engine.load({
+      url: VOD_SOURCE.path,
+      source: VOD_SOURCE,
+      startPositionMs: 42_000,
+      isLiveTv: false,
+    });
+
+    // Seek during loadedmetadata fails to stick (stays 0)
+    mock.emit('loadedmetadata');
+    expect(mock.video.currentTime).toBe(0);
+
+    // Once canplay fires, seeking succeeds -> engine retries initial seek to 42s
+    blockSeekOnMetadata = false;
+    mock.emit('canplay');
+    expect(mock.video.currentTime).toBe(42);
+    expect(engine.getCurrentTimeMs()).toBe(42_000);
+  });
 });

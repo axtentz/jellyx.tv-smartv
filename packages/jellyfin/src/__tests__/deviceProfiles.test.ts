@@ -96,10 +96,21 @@ describe("deviceProfiles", () => {
     assertNoBurnInSubtitles(vidaa);
 
     const browser = buildBrowserDeviceProfile({ supports4kHevcHw: true, supportsAc3: false });
-    expect(browser.DirectPlayProfiles[0]?.VideoCodec).toContain("hevc");
+    expect(browser.DirectPlayProfiles[0]?.Container).toBe("mp4,m4v,webm");
+    expect(browser.DirectPlayProfiles[0]?.Container).not.toContain("mkv");
+    expect(browser.DirectPlayProfiles[0]?.VideoCodec).toBe("h264");
+    expect(browser.DirectPlayProfiles[0]?.VideoCodec).not.toContain("hevc");
     expect(browser.DirectPlayProfiles[0]?.AudioCodec).not.toContain("ac3");
+    expect(browser.TranscodingProfiles[0]?.Container).toBe("ts");
+    expect(browser.TranscodingProfiles[0]?.VideoCodec).toBe("h264");
+    expect(browser.TranscodingProfiles[0]?.AudioCodec).toBe("aac,mp3");
+    expect(browser.TranscodingProfiles[1]?.Container).toBe("mp4");
+    expect(browser.TranscodingProfiles[1]?.VideoCodec).toBe("h264");
     expect(browser.TranscodingProfiles[0]?.AllowVideoStreamCopy).toBe(true);
     assertNoBurnInSubtitles(browser);
+
+    const browserAv1 = buildBrowserDeviceProfile({ supportsAv1: true });
+    expect(browserAv1.DirectPlayProfiles[0]?.VideoCodec).toBe("h264,av1");
   });
 
   it("buildPlatformDeviceProfile dispatches to the matching platform builder", () => {

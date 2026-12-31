@@ -5,7 +5,41 @@ import type {
   ResolvedThemeTokens,
   VideoRangeType,
 } from '@jellyx/core';
-import type { BaseItemDto, JellyfinClient, MediaStreamDto } from '@jellyx/jellyfin';
+import type {
+  BaseItemDto,
+  ImageUrlOptions,
+  JellyfinClient,
+  MediaStreamDto,
+} from '@jellyx/jellyfin';
+
+type ExtendedImageItemDto = BaseItemDto & {
+  readonly ParentThumbItemId?: string;
+  readonly ParentThumbImageTag?: string;
+  readonly SeriesPrimaryImageTag?: string;
+};
+
+type MaxWidthImageUrlOptions = ImageUrlOptions & {
+  readonly maxWidth?: number;
+};
+
+function nonEmptyTag(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function getNativeImageUrl(
+  client: JellyfinClient,
+  itemId: string,
+  options: MaxWidthImageUrlOptions,
+): string | null {
+  const tag = nonEmptyTag(options.tag);
+  if (!tag) return null;
+  return client.getImageUrl(itemId, {
+    ...options,
+    tag,
+  } as ImageUrlOptions);
+}
 
 export interface StreamingPlatformShortcutUi {
   readonly id: string;
@@ -147,36 +181,111 @@ export function buildPosterUrl(
 ): string | null {
   try {
     if (!client.getBaseUrl()) return null;
-    const tag = item.ImageTags?.[imageType];
-    if (!tag && imageType === 'Primary' && item.SeriesId && item.Type === 'Episode') {
-      return client.getImageUrl(item.SeriesId, {
-        imageType: 'Primary',
+    const ext = item as ExtendedImageItemDto;
+
+    if (imageType === 'Thumb') {
+      const thumbTag = nonEmptyTag(item.ImageTags?.Thumb);
+      if (thumbTag) {
+        return getNativeImageUrl(client, item.Id, {
+          imageType: 'Thumb',
+          tag: thumbTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const backdropTag = nonEmptyTag(item.BackdropImageTags?.[0]);
+      if (backdropTag) {
+        return getNativeImageUrl(client, item.Id, {
+          imageType: 'Backdrop',
+          tag: backdropTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const parentThumbTag = nonEmptyTag(ext.ParentThumbImageTag);
+      if (ext.ParentThumbItemId && parentThumbTag) {
+        return getNativeImageUrl(client, ext.ParentThumbItemId, {
+          imageType: 'Thumb',
+          tag: parentThumbTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const parentBackdropTag = nonEmptyTag(item.ParentBackdropImageTags?.[0]);
+      if (item.ParentBackdropItemId && parentBackdropTag) {
+        return getNativeImageUrl(client, item.ParentBackdropItemId, {
+          imageType: 'Backdrop',
+          tag: parentBackdropTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const primaryTag = nonEmptyTag(item.ImageTags?.Primary);
+      if (primaryTag) {
+        return getNativeImageUrl(client, item.Id, {
+          imageType: 'Primary',
+          tag: primaryTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const seriesPrimaryTag = nonEmptyTag(ext.SeriesPrimaryImageTag);
+      if (item.SeriesId && seriesPrimaryTag) {
+        return getNativeImageUrl(client, item.SeriesId, {
+          imageType: 'Primary',
+          tag: seriesPrimaryTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      return null;
+    }
+
+    const directTag =
+      imageType === 'Backdrop'
+        ? nonEmptyTag(item.ImageTags?.Backdrop ?? item.BackdropImageTags?.[0])
+        : nonEmptyTag(item.ImageTags?.[imageType]);
+
+    if (directTag) {
+      return getNativeImageUrl(client, item.Id, {
+        imageType,
+        tag: directTag,
         ramTier: budget.tier,
-        fillWidth: budget.posterWidth,
+        maxWidth: budget.posterWidth,
         quality: budget.posterQuality,
-        format: 'Webp',
       });
     }
-    if (!tag && imageType === 'Primary') {
-      const backdropTag = item.BackdropImageTags?.[0];
-      if (!backdropTag) return null;
-      return client.getImageUrl(item.Id, {
-        imageType: 'Backdrop',
-        tag: backdropTag,
-        ramTier: budget.tier,
-        fillWidth: budget.posterWidth,
-        quality: budget.posterQuality,
-        format: 'Webp',
-      });
+
+    if (imageType === 'Primary') {
+      const seriesPrimaryTag = nonEmptyTag(ext.SeriesPrimaryImageTag);
+      if (item.Type === 'Episode' && item.SeriesId && seriesPrimaryTag) {
+        return getNativeImageUrl(client, item.SeriesId, {
+          imageType: 'Primary',
+          tag: seriesPrimaryTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
+      const backdropTag = nonEmptyTag(item.BackdropImageTags?.[0]);
+      if (backdropTag) {
+        return getNativeImageUrl(client, item.Id, {
+          imageType: 'Backdrop',
+          tag: backdropTag,
+          ramTier: budget.tier,
+          maxWidth: budget.posterWidth,
+          quality: budget.posterQuality,
+        });
+      }
     }
-    return client.getImageUrl(item.Id, {
-      imageType,
-      tag,
-      ramTier: budget.tier,
-      fillWidth: budget.posterWidth,
-      quality: budget.posterQuality,
-      format: 'Webp',
-    });
+
+    return null;
   } catch {
     return null;
   }
@@ -189,25 +298,24 @@ export function buildBackdropUrl(
 ): string | null {
   try {
     if (!client.getBaseUrl()) return null;
-    const backdropTag = item.BackdropImageTags?.[0];
+    const backdropTag = nonEmptyTag(item.BackdropImageTags?.[0]);
     if (backdropTag) {
-      return client.getImageUrl(item.Id, {
+      return getNativeImageUrl(client, item.Id, {
         imageType: 'Backdrop',
         tag: backdropTag,
         ramTier: budget.tier,
-        fillWidth: budget.tier === 'LOW' ? 720 : 1280,
+        maxWidth: budget.tier === 'LOW' ? 720 : 1280,
         quality: budget.posterQuality,
-        format: 'Webp',
       });
     }
-    if (item.ParentBackdropItemId && item.ParentBackdropImageTags?.[0]) {
-      return client.getImageUrl(item.ParentBackdropItemId, {
+    const parentBackdropTag = nonEmptyTag(item.ParentBackdropImageTags?.[0]);
+    if (item.ParentBackdropItemId && parentBackdropTag) {
+      return getNativeImageUrl(client, item.ParentBackdropItemId, {
         imageType: 'Backdrop',
-        tag: item.ParentBackdropImageTags[0],
+        tag: parentBackdropTag,
         ramTier: budget.tier,
-        fillWidth: budget.tier === 'LOW' ? 720 : 1280,
+        maxWidth: budget.tier === 'LOW' ? 720 : 1280,
         quality: budget.posterQuality,
-        format: 'Webp',
       });
     }
     return buildPosterUrl(client, item, budget, 'Primary');

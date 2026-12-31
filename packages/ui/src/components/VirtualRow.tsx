@@ -1,4 +1,4 @@
-import { For, createMemo, createSignal, type JSX } from 'solid-js';
+import { For, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import type { PerformanceBudget, RamProfileTier } from '@jellyx/core';
 
 export function getRowOverscanForTier(tier: RamProfileTier): number {
@@ -52,6 +52,7 @@ export interface VirtualRowProps<T> {
  * Only mounts visible items + RAM-profile overscan.
  */
 export function VirtualRow<T>(props: VirtualRowProps<T>): JSX.Element {
+  let viewportEl: HTMLDivElement | undefined;
   const [scrollX, setScrollX] = createSignal(0);
   const [viewportWidth, setViewportWidth] = createSignal(props.viewportWidth ?? 1200);
 
@@ -98,20 +99,49 @@ export function VirtualRow<T>(props: VirtualRowProps<T>): JSX.Element {
     }
   };
 
+  const measureViewport = (): void => {
+    if (!viewportEl) return;
+    if (viewportEl.clientWidth > 0) {
+      setViewportWidth(viewportEl.clientWidth);
+    }
+  };
+
+  onMount(() => {
+    measureViewport();
+
+    let ro: ResizeObserver | undefined;
+    const onWindowResize = (): void => {
+      measureViewport();
+    };
+
+    if (viewportEl && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        measureViewport();
+      });
+      ro.observe(viewportEl);
+    } else if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', onWindowResize);
+    }
+
+    onCleanup(() => {
+      if (ro) {
+        ro.disconnect();
+      } else if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', onWindowResize);
+      }
+    });
+  });
+
   return (
     <div
       class="jx-virtual-row-viewport"
-      ref={(el) => {
-        if (el && el.clientWidth > 0) {
-          setViewportWidth(el.clientWidth);
-        }
-      }}
+      ref={viewportEl}
     >
       <div
         class="jx-virtual-row-track"
         style={{
           width: `${totalTrackWidth()}px`,
-          height: `${props.height ?? 302}px`,
+          height: `${props.height ?? 356}px`,
           transform: `translate3d(${-scrollX()}px, 0, 0)`,
         }}
       >

@@ -20,9 +20,14 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const TIZEN_DIR = join(ROOT, 'apps', 'tizen');
+const TIZEN_PKG = JSON.parse(readFileSync(join(TIZEN_DIR, 'package.json'), 'utf8'));
+const VERSION = TIZEN_PKG.version;
+if (!VERSION) {
+  throw new Error(`Missing version in ${join(TIZEN_DIR, 'package.json')}`);
+}
 const DIST_DIR = join(TIZEN_DIR, 'dist');
 const RELEASE_DIR = join(TIZEN_DIR, 'release');
-const WGT_NAME = 'jellyx-tizen-v0.1.7.wgt';
+const WGT_NAME = `jellyx-tizen-v${VERSION}.wgt`;
 const WGT_PATH = join(RELEASE_DIR, WGT_NAME);
 const SHA_PATH = `${WGT_PATH}.sha256`;
 
